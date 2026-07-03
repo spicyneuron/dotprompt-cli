@@ -90,8 +90,9 @@ Supported:
 - Handlebars templates with common control flow (`#if`, `#each`, ...)
 - `{{role "system"}}` / `{{role "user"}}` / `{{role "model"}}` message markers
 - `{{json value}}` helper
+- `{{media url=...}}` image parts (see below)
 
-Not supported: tool calling, multimodal content, streaming, prompt variants, partials, named schema references, and prompt registries.
+Not supported: tool calling, streaming, prompt variants, partials, named schema references, and prompt registries.
 
 Deviations from the spec:
 
@@ -127,3 +128,18 @@ output:
 ```
 
 As in upstream Dotprompt, a schema whose top level contains `type` or `properties` is treated as raw JSON Schema instead — useful for constraints picoschema can't express (`minLength`, `pattern`, numeric ranges, ...).
+
+### Images
+
+`{{media url=...}}` inserts an image into the surrounding message (the model must support vision):
+
+```handlebars
+{{role "user"}}
+What is in this image? {{media url=photo}}
+```
+
+```sh
+echo '{"photo": "vacation.jpg"}' | dotprompt-cli describe.prompt
+```
+
+Local file paths (relative to the working directory, `~/` expands to your home directory) are embedded as base64 data URLs with a sniffed MIME type; `http(s)://` and `data:` URLs are passed through for the server to handle. `--dry-run` truncates embedded image data for readability.

@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -29,7 +32,7 @@ func TestBuildRequest(t *testing.T) {
 	}
 	want := map[string]any{
 		"model":           "utility",
-		"messages":        []Message{{Role: "user", Content: "hi"}},
+		"messages":        []any{map[string]any{"role": "user", "content": "hi"}},
 		"temperature":     0.5,
 		"top_p":           0.9,
 		"top_k":           40,
@@ -75,6 +78,73 @@ func TestBuildRequestOutputSchema(t *testing.T) {
 	}
 }
 
+func TestMessageContent(t *testing.T) {
+	imgPath := filepath.Join(t.TempDir(), "pic.jpg")
+	// The .jpg extension resolves the MIME type; magic bytes guard the
+	// sniffing fallback in case the extension table ever misses.
+	if err := os.WriteFile(imgPath, []byte("\xff\xd8\xff\xe0fake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantDataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("\xff\xd8\xff\xe0fake"))
+
+	t.Run("plain text stays a string", func(t *testing.T) {
+		got, err := messageContent("just text")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != "just text" {
+			t.Errorf("content = %#v", got)
+		}
+	})
+
+	t.Run("local file embeds as data url", func(t *testing.T) {
+		got, err := messageContent("Describe this: <<<dotprompt:media:" + imgPath + ">>> briefly")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []any{
+			map[string]any{"type": "text", "text": "Describe this:"},
+			map[string]any{"type": "image_url", "image_url": map[string]any{"url": wantDataURL}},
+			map[string]any{"type": "text", "text": "briefly"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("parts = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("remote and data urls pass through", func(t *testing.T) {
+		got, err := messageContent("<<<dotprompt:media:https://x.test/a.png>>>")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := got.([]any)
+		url := parts[0].(map[string]any)["image_url"].(map[string]any)["url"]
+		if url != "https://x.test/a.png" {
+			t.Errorf("url = %v", url)
+		}
+	})
+
+	t.Run("tilde expands to home", func(t *testing.T) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Skip("no home dir")
+		}
+		// The error names the path actually tried, proving expansion.
+		_, err = resolveMediaURL("~/dotprompt-cli-missing.jpg")
+		want := filepath.Join(home, "dotprompt-cli-missing.jpg")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("got err %v, want it to reference %q", err, want)
+		}
+	})
+
+	t.Run("missing file errors", func(t *testing.T) {
+		_, err := messageContent("<<<dotprompt:media:nope.jpg>>>")
+		if err == nil || !strings.Contains(err.Error(), "nope.jpg") {
+			t.Fatalf("got err %v", err)
+		}
+	})
+}
+
 func TestBuildRequestInvalidOutputFormat(t *testing.T) {
 	p := &Prompt{}
 	p.Frontmatter.Output.Format = "xml"
@@ -108,7 +178,7 @@ func TestExecute(t *testing.T) {
 			InsecureSkipVerify: true,
 		},
 	}
-	body := map[string]any{"model": "utility", "messages": []Message{{Role: "user", Content: "ping"}}}
+	body := map[string]any{"model": "utility", "messages": []any{map[string]any{"role": "user", "content": "ping"}}}
 
 	text, err := Execute(context.Background(), ep, body)
 	if err != nil {

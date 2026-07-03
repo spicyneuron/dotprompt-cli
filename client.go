@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -25,9 +28,17 @@ var configFieldNames = map[string]string{
 // verbatim, so provider-specific samplers (min_p, seed, ...) need no
 // explicit support here.
 func BuildRequest(p *Prompt, model string, messages []Message) (map[string]any, error) {
+	wireMessages := make([]any, len(messages))
+	for i, m := range messages {
+		content, err := messageContent(m.Content)
+		if err != nil {
+			return nil, err
+		}
+		wireMessages[i] = map[string]any{"role": m.Role, "content": content}
+	}
 	body := map[string]any{
 		"model":    model,
-		"messages": messages,
+		"messages": wireMessages,
 	}
 	for key, value := range p.Frontmatter.Config {
 		if wire, ok := configFieldNames[key]; ok {
@@ -55,6 +66,58 @@ func BuildRequest(p *Prompt, model string, messages []Message) (map[string]any, 
 		return nil, fmt.Errorf("unsupported output format %q (want text or json)", format)
 	}
 	return body, nil
+}
+
+// messageContent returns the wire content for one message: a plain string,
+// or a text/image parts array when the message contains {{media}} markers.
+func messageContent(content string) (any, error) {
+	locs := mediaMarkerRe.FindAllStringSubmatchIndex(content, -1)
+	if locs == nil {
+		return content, nil
+	}
+	var parts []any
+	addText := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			parts = append(parts, map[string]any{"type": "text", "text": s})
+		}
+	}
+	pos := 0
+	for _, loc := range locs {
+		addText(content[pos:loc[0]])
+		url, err := resolveMediaURL(content[loc[2]:loc[3]])
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]any{"url": url},
+		})
+		pos = loc[1]
+	}
+	addText(content[pos:])
+	return parts, nil
+}
+
+// resolveMediaURL embeds local files as data URLs; data: and scheme URLs
+// pass through for the server to fetch.
+func resolveMediaURL(ref string) (string, error) {
+	if strings.HasPrefix(ref, "data:") || strings.Contains(ref, "://") {
+		return ref, nil
+	}
+	if strings.HasPrefix(ref, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			ref = filepath.Join(home, ref[2:])
+		}
+	}
+	b, err := os.ReadFile(ref)
+	if err != nil {
+		return "", fmt.Errorf("media %q: %w", ref, err)
+	}
+	mimeType := mime.TypeByExtension(filepath.Ext(ref))
+	if mimeType == "" {
+		mimeType = http.DetectContentType(b)
+	}
+	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(b), nil
 }
 
 type chatResponse struct {

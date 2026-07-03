@@ -140,6 +140,12 @@ func TestRender(t *testing.T) {
 			},
 		},
 		{
+			name:     "media helper emits marker",
+			template: `Look: {{media url=photo}}`,
+			data:     map[string]any{"photo": "test.jpg"},
+			want:     []Message{{Role: "user", Content: "Look: <<<dotprompt:media:test.jpg>>>"}},
+		},
+		{
 			name:     "json helper",
 			template: `{{json items}}`,
 			data:     map[string]any{"items": []string{"a", "b"}},

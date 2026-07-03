@@ -183,6 +183,18 @@ func run() error {
 	}
 
 	if opts.dryRun {
+		// Truncate embedded media so the preview stays readable.
+		if msgs, ok := req["messages"].([]any); ok {
+			for _, m := range msgs {
+				parts, _ := m.(map[string]any)["content"].([]any)
+				for _, part := range parts {
+					img, _ := part.(map[string]any)["image_url"].(map[string]any)
+					if url, ok := img["url"].(string); ok && len(url) > 120 {
+						img["url"] = fmt.Sprintf("%s... (%d bytes)", url[:80], len(url))
+					}
+				}
+			}
+		}
 		preview := map[string]any{
 			"provider": endpoint.Provider,
 			"base_url": endpoint.BaseURL,

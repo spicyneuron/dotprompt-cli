@@ -33,20 +33,25 @@ type Prompt struct {
 	Template    string
 }
 
-// Message is a single rendered chat message.
+// Message is a single rendered chat message. BuildRequest converts it to
+// the wire shape (content may become a parts array).
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string
+	Content string
 }
 
 var (
 	roleMarkerRe   = regexp.MustCompile(`<<<dotprompt:role:([a-z]+)>>>`)
+	mediaMarkerRe  = regexp.MustCompile(`<<<dotprompt:media:([^>]+)>>>`)
 	frontmatterEnd = regexp.MustCompile(`(?m)^---[ \t]*$`)
 )
 
 func init() {
 	raymond.RegisterHelper("role", func(name string) raymond.SafeString {
 		return raymond.SafeString("<<<dotprompt:role:" + name + ">>>")
+	})
+	raymond.RegisterHelper("media", func(options *raymond.Options) raymond.SafeString {
+		return raymond.SafeString("<<<dotprompt:media:" + options.HashStr("url") + ">>>")
 	})
 	raymond.RegisterHelper("json", func(value interface{}) raymond.SafeString {
 		b, err := json.Marshal(value)
