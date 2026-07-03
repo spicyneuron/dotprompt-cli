@@ -130,7 +130,7 @@ func TestMessageContent(t *testing.T) {
 			t.Skip("no home dir")
 		}
 		// The error names the path actually tried, proving expansion.
-		_, err = resolveMediaURL("~/dotprompt-cli-missing.jpg")
+		_, err = mediaPart("~/dotprompt-cli-missing.jpg")
 		want := filepath.Join(home, "dotprompt-cli-missing.jpg")
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("got err %v, want it to reference %q", err, want)
@@ -141,6 +141,66 @@ func TestMessageContent(t *testing.T) {
 		_, err := messageContent("<<<dotprompt:media:nope.jpg>>>")
 		if err == nil || !strings.Contains(err.Error(), "nope.jpg") {
 			t.Fatalf("got err %v", err)
+		}
+	})
+
+	t.Run("pdf becomes a file part", func(t *testing.T) {
+		pdfPath := filepath.Join(t.TempDir(), "doc.pdf")
+		if err := os.WriteFile(pdfPath, []byte("%PDF-1.4 fake"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := mediaPart(pdfPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{
+			"type": "file",
+			"file": map[string]any{
+				"filename":  "doc.pdf",
+				"file_data": "data:application/pdf;base64," + base64.StdEncoding.EncodeToString([]byte("%PDF-1.4 fake")),
+			},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("part = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("audio becomes an input_audio part", func(t *testing.T) {
+		mp3Path := filepath.Join(t.TempDir(), "clip.mp3")
+		if err := os.WriteFile(mp3Path, []byte("ID3fake"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := mediaPart(mp3Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{
+			"type": "input_audio",
+			"input_audio": map[string]any{
+				"data":   base64.StdEncoding.EncodeToString([]byte("ID3fake")),
+				"format": "mp3",
+			},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("part = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("non-base64 data url errors", func(t *testing.T) {
+		_, err := mediaPart("data:text/plain,hello")
+		if err == nil || !strings.Contains(err.Error(), "base64") {
+			t.Fatalf("got err %v", err)
+		}
+	})
+
+	t.Run("data url is shaped by its mime type", func(t *testing.T) {
+		got, err := mediaPart("data:application/pdf;base64,Zm9v")
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := got["file"].(map[string]any)
+		if got["type"] != "file" || file["file_data"] != "data:application/pdf;base64,Zm9v" {
+			t.Errorf("part = %#v", got)
 		}
 	})
 }

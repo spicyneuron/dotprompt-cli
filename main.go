@@ -183,14 +183,23 @@ func run() error {
 	}
 
 	if opts.dryRun {
-		// Truncate embedded media so the preview stays readable.
+		// Truncate embedded media (image urls, file data, audio data) so
+		// the preview stays readable. Text parts keep their value at the
+		// part's top level and are left alone.
 		if msgs, ok := req["messages"].([]any); ok {
 			for _, m := range msgs {
 				parts, _ := m.(map[string]any)["content"].([]any)
 				for _, part := range parts {
-					img, _ := part.(map[string]any)["image_url"].(map[string]any)
-					if url, ok := img["url"].(string); ok && len(url) > 120 {
-						img["url"] = fmt.Sprintf("%s... (%d bytes)", url[:80], len(url))
+					for _, inner := range part.(map[string]any) {
+						payload, ok := inner.(map[string]any)
+						if !ok {
+							continue
+						}
+						for k, v := range payload {
+							if s, ok := v.(string); ok && len(s) > 120 {
+								payload[k] = fmt.Sprintf("%s... (%d bytes)", s[:80], len(s))
+							}
+						}
 					}
 				}
 			}

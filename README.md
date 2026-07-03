@@ -129,9 +129,9 @@ output:
 
 As in upstream Dotprompt, a schema whose top level contains `type` or `properties` is treated as raw JSON Schema instead — useful for constraints picoschema can't express (`minLength`, `pattern`, numeric ranges, ...).
 
-### Images
+### Images and attachments
 
-`{{media url=...}}` inserts an image into the surrounding message (the model must support vision):
+`{{media url=...}}` inserts a file into the surrounding message:
 
 ```handlebars
 {{role "user"}}
@@ -142,4 +142,4 @@ What is in this image? {{media url=photo}}
 echo '{"photo": "vacation.jpg"}' | dotprompt-cli describe.prompt
 ```
 
-Local file paths (relative to the working directory, `~/` expands to your home directory) are embedded as base64 data URLs with a sniffed MIME type; `http(s)://` and `data:` URLs are passed through for the server to handle. `--dry-run` truncates embedded image data for readability.
+Local file paths (relative to the working directory, `~/` expands to your home directory) are embedded as base64 and shaped by MIME type: images as `image_url` parts, audio as `input_audio`, and everything else (e.g. PDFs) as `file` attachments. `http(s)://` URLs are passed through as `image_url` for the server to fetch. Whether a given type actually works depends on the server and model — vision-only backends will reject audio and file parts. `--dry-run` truncates embedded data for readability.

@@ -84,40 +84,82 @@ func messageContent(content string) (any, error) {
 	pos := 0
 	for _, loc := range locs {
 		addText(content[pos:loc[0]])
-		url, err := resolveMediaURL(content[loc[2]:loc[3]])
+		part, err := mediaPart(content[loc[2]:loc[3]])
 		if err != nil {
 			return nil, err
 		}
-		parts = append(parts, map[string]any{
-			"type":      "image_url",
-			"image_url": map[string]any{"url": url},
-		})
+		parts = append(parts, part)
 		pos = loc[1]
 	}
 	addText(content[pos:])
 	return parts, nil
 }
 
-// resolveMediaURL embeds local files as data URLs; data: and scheme URLs
-// pass through for the server to fetch.
-func resolveMediaURL(ref string) (string, error) {
-	if strings.HasPrefix(ref, "data:") || strings.Contains(ref, "://") {
-		return ref, nil
+// mediaPart builds the wire content part for one {{media}} reference,
+// shaped by MIME type: images as image_url, audio as input_audio, and
+// anything else as a file attachment. Remote URLs pass through as
+// image_url — the only part type servers fetch themselves.
+func mediaPart(ref string) (map[string]any, error) {
+	if strings.Contains(ref, "://") {
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": ref}}, nil
 	}
-	if strings.HasPrefix(ref, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			ref = filepath.Join(home, ref[2:])
+
+	var mimeType, name, encoded string
+	if strings.HasPrefix(ref, "data:") {
+		meta, b64, ok := strings.Cut(strings.TrimPrefix(ref, "data:"), ",")
+		if !ok || !strings.Contains(meta, "base64") {
+			return nil, fmt.Errorf("media: expected a base64 data URL, got %.40q", ref)
 		}
+		mimeType = meta
+		name = "attachment"
+		encoded = b64
+	} else {
+		path := ref
+		if strings.HasPrefix(path, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				path = filepath.Join(home, path[2:])
+			}
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("media %q: %w", path, err)
+		}
+		mimeType = mime.TypeByExtension(filepath.Ext(path))
+		if mimeType == "" {
+			mimeType = http.DetectContentType(b)
+		}
+		name = filepath.Base(path)
+		encoded = base64.StdEncoding.EncodeToString(b)
 	}
-	b, err := os.ReadFile(ref)
-	if err != nil {
-		return "", fmt.Errorf("media %q: %w", ref, err)
+	mimeType, _, _ = strings.Cut(mimeType, ";") // drop charset and base64 markers
+
+	switch {
+	case strings.HasPrefix(mimeType, "image/"):
+		return map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]any{"url": "data:" + mimeType + ";base64," + encoded},
+		}, nil
+	case strings.HasPrefix(mimeType, "audio/"):
+		format := strings.TrimPrefix(mimeType, "audio/")
+		switch format {
+		case "mpeg":
+			format = "mp3"
+		case "wave", "x-wav":
+			format = "wav"
+		}
+		return map[string]any{
+			"type":        "input_audio",
+			"input_audio": map[string]any{"data": encoded, "format": format},
+		}, nil
+	default:
+		return map[string]any{
+			"type": "file",
+			"file": map[string]any{
+				"filename":  name,
+				"file_data": "data:" + mimeType + ";base64," + encoded,
+			},
+		}, nil
 	}
-	mimeType := mime.TypeByExtension(filepath.Ext(ref))
-	if mimeType == "" {
-		mimeType = http.DetectContentType(b)
-	}
-	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(b), nil
 }
 
 type chatResponse struct {
