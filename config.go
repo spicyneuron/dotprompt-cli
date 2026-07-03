@@ -1,0 +1,95 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ProviderConfig describes how to reach one OpenAI-compatible endpoint.
+type ProviderConfig struct {
+	BaseURL            string            `yaml:"base_url"`
+	APIKey             string            `yaml:"api_key"`
+	APIKeyEnv          string            `yaml:"api_key_env"`
+	Headers            map[string]string `yaml:"headers"`
+	InsecureSkipVerify bool              `yaml:"insecure_skip_verify"`
+}
+
+// Config is the user-level configuration file
+// (~/.config/dotprompt-cli/config.yaml).
+type Config struct {
+	DefaultModel string                    `yaml:"default_model"`
+	Providers    map[string]ProviderConfig `yaml:"providers"`
+}
+
+// builtinProviders are usable without any config file, given the API key env var.
+var builtinProviders = map[string]ProviderConfig{
+	"openai":    {BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY"},
+	"anthropic": {BaseURL: "https://api.anthropic.com/v1", APIKeyEnv: "ANTHROPIC_API_KEY"},
+}
+
+// DefaultConfigPath honors $XDG_CONFIG_HOME and falls back to ~/.config.
+func DefaultConfigPath() string {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		dir = filepath.Join(home, ".config")
+	}
+	return filepath.Join(dir, "dotprompt-cli", "config.yaml")
+}
+
+// LoadConfig reads the config file at path. A missing file is not an error
+// unless the path was set explicitly.
+func LoadConfig(path string, explicit bool) (*Config, error) {
+	cfg := &Config{}
+	if path == "" {
+		return cfg, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) && !explicit {
+			return cfg, nil
+		}
+		return nil, err
+	}
+	if err := yaml.Unmarshal(raw, cfg); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Endpoint is a fully resolved model target.
+type Endpoint struct {
+	Provider string
+	Model    string
+	ProviderConfig
+}
+
+// ResolveEndpoint splits a "provider/model" reference and resolves the
+// provider from user config, then built-ins.
+func (c *Config) ResolveEndpoint(modelRef string) (*Endpoint, error) {
+	provider, model, ok := strings.Cut(modelRef, "/")
+	if !ok || provider == "" || model == "" {
+		return nil, fmt.Errorf("model %q must have the form provider/model (e.g. openai/gpt-4.1)", modelRef)
+	}
+	pc, found := c.Providers[provider]
+	if !found {
+		pc, found = builtinProviders[provider]
+	}
+	if !found {
+		return nil, fmt.Errorf("unknown provider %q: define it under providers in %s", provider, DefaultConfigPath())
+	}
+	if pc.BaseURL == "" {
+		return nil, fmt.Errorf("provider %q has no base_url configured", provider)
+	}
+	if pc.APIKey == "" && pc.APIKeyEnv != "" {
+		pc.APIKey = os.Getenv(pc.APIKeyEnv)
+	}
+	return &Endpoint{Provider: provider, Model: model, ProviderConfig: pc}, nil
+}

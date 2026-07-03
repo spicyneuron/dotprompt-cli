@@ -1,0 +1,201 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+const usage = `Usage: dotprompt-cli [flags] <file.prompt>
+
+Run a local Dotprompt file against a configured model backend.
+
+Flags:
+  --dry-run        Print the resolved model request without calling a model
+  --data <file>    JSON file with template input variables
+  --model <ref>    Override the model, as provider/model (e.g. openai/gpt-4.1)
+  --config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
+  -h, --help       Show this help
+
+Input variables are merged in precedence order (lowest to highest):
+frontmatter input.default, --data file, stdin. Piped stdin that is a JSON
+object is merged as variables; any other piped text is available to the
+template as {{stdin}}.`
+
+type options struct {
+	promptPath string
+	dataPath   string
+	configPath string
+	model      string
+	dryRun     bool
+}
+
+func parseArgs(args []string) (*options, error) {
+	opts := &options{}
+	needValue := func(i int, name string) (string, error) {
+		if i+1 >= len(args) {
+			return "", fmt.Errorf("%s requires a value", name)
+		}
+		return args[i+1], nil
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		var err error
+		switch arg {
+		case "--dry-run":
+			opts.dryRun = true
+		case "--data":
+			opts.dataPath, err = needValue(i, arg)
+			i++
+		case "--model":
+			opts.model, err = needValue(i, arg)
+			i++
+		case "--config":
+			opts.configPath, err = needValue(i, arg)
+			i++
+		case "-h", "--help":
+			fmt.Println(usage)
+			os.Exit(0)
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return nil, fmt.Errorf("unknown flag %s", arg)
+			}
+			if opts.promptPath != "" {
+				return nil, fmt.Errorf("unexpected extra argument %q", arg)
+			}
+			opts.promptPath = arg
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if opts.promptPath == "" {
+		return nil, fmt.Errorf("missing prompt file argument")
+	}
+	return opts, nil
+}
+
+// collectInput merges template variables from frontmatter defaults, the
+// --data file, and stdin, in that precedence order.
+func collectInput(p *Prompt, dataPath string) (map[string]any, error) {
+	data := map[string]any{}
+	for k, v := range p.Frontmatter.Input.Default {
+		data[k] = v
+	}
+	if dataPath != "" {
+		raw, err := os.ReadFile(dataPath)
+		if err != nil {
+			return nil, err
+		}
+		var fromFile map[string]any
+		if err := json.Unmarshal(raw, &fromFile); err != nil {
+			return nil, fmt.Errorf("%s: expected a JSON object: %w", dataPath, err)
+		}
+		for k, v := range fromFile {
+			data[k] = v
+		}
+	}
+	if stat, err := os.Stdin.Stat(); err == nil && stat.Mode()&os.ModeCharDevice == 0 {
+		raw, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return nil, fmt.Errorf("reading stdin: %w", err)
+		}
+		if text := strings.TrimSpace(string(raw)); text != "" {
+			var fromStdin map[string]any
+			if err := json.Unmarshal([]byte(text), &fromStdin); err == nil {
+				for k, v := range fromStdin {
+					data[k] = v
+				}
+			} else {
+				data["stdin"] = text
+			}
+		}
+	}
+	return data, nil
+}
+
+func run() error {
+	opts, err := parseArgs(os.Args[1:])
+	if err != nil {
+		return fmt.Errorf("%w\n\n%s", err, usage)
+	}
+
+	prompt, err := ParsePromptFile(opts.promptPath)
+	if err != nil {
+		return err
+	}
+	configPath := opts.configPath
+	if configPath == "" {
+		configPath = DefaultConfigPath()
+	}
+	cfg, err := LoadConfig(configPath, opts.configPath != "")
+	if err != nil {
+		return err
+	}
+
+	modelRef := opts.model
+	if modelRef == "" {
+		modelRef = prompt.Frontmatter.Model
+	}
+	if modelRef == "" {
+		modelRef = cfg.DefaultModel
+	}
+	if modelRef == "" {
+		return fmt.Errorf("no model specified: set model in frontmatter, pass --model, or set default_model in %s", configPath)
+	}
+	endpoint, err := cfg.ResolveEndpoint(modelRef)
+	if err != nil {
+		return err
+	}
+
+	input, err := collectInput(prompt, opts.dataPath)
+	if err != nil {
+		return err
+	}
+	messages, err := prompt.Render(input)
+	if err != nil {
+		return err
+	}
+	req, err := BuildRequest(prompt, endpoint.Model, messages)
+	if err != nil {
+		return err
+	}
+
+	if opts.dryRun {
+		preview := map[string]any{
+			"provider": endpoint.Provider,
+			"base_url": endpoint.BaseURL,
+			"model":    endpoint.Model,
+			"messages": messages,
+		}
+		if len(prompt.Frontmatter.Config) > 0 {
+			preview["config"] = prompt.Frontmatter.Config
+		}
+		if prompt.Frontmatter.Output.Format != "" || prompt.Frontmatter.Output.Schema != nil {
+			preview["output"] = prompt.Frontmatter.Output
+		}
+		out, err := json.MarshalIndent(preview, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(out))
+		return nil
+	}
+
+	text, err := Execute(context.Background(), endpoint, req)
+	if err != nil {
+		return err
+	}
+	fmt.Println(text)
+	return nil
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "dotprompt-cli:", err)
+		os.Exit(1)
+	}
+}
