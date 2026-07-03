@@ -58,10 +58,10 @@ cat notes.txt | dotprompt-cli summarize.prompt
 The `model` field is `provider/model`. `openai` and `anthropic` are built in and need only `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. Other providers are defined in `~/.config/dotprompt-cli/config.yaml`:
 
 ```yaml
-default_model: local/llama3   # used when a prompt has no model
+default_model: local/<model>
 providers:
   local:
-    base_url: http://localhost:11434/v1
+    base_url: http://localhost:8080/v1
     api_key: unused             # or api_key_env: MY_KEY_VAR
     headers:                    # optional extra request headers
       X-Custom: value
