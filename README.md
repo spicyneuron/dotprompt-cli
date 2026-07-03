@@ -65,7 +65,7 @@ providers:
     api_key: unused             # or api_key_env: MY_KEY_VAR
     headers:                    # optional extra request headers
       X-Custom: value
-    insecure_skip_verify: true  # optional; allows self-signed TLS, warns loudly
+    insecure_skip_verify: true  # optional; allow self-signed certs (TLS otherwise verified)
 ```
 
 Anthropic is reached through its [OpenAI-compatible endpoint](https://docs.anthropic.com/en/api/openai-sdk), so every provider speaks the same chat-completions protocol.

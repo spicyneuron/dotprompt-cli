@@ -195,7 +195,6 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (string, er
 
 	client := &http.Client{}
 	if ep.InsecureSkipVerify {
-		fmt.Fprintf(os.Stderr, "WARNING: TLS certificate verification disabled for provider %q\n", ep.Provider)
 		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
 
