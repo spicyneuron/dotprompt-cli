@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 )
 
@@ -18,6 +19,7 @@ Flags:
   --data <file>    JSON file with template input variables
   --model <ref>    Override the model, as provider/model (e.g. openai/gpt-4.1)
   --config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
+  --version        Print version
   -h, --help       Show this help
 
 Input variables are merged in precedence order (lowest to highest):
@@ -56,6 +58,13 @@ func parseArgs(args []string) (*options, error) {
 		case "--config":
 			opts.configPath, err = needValue(i, arg)
 			i++
+		case "--version":
+			version := "unknown"
+			if bi, ok := debug.ReadBuildInfo(); ok {
+				version = bi.Main.Version
+			}
+			fmt.Println(version)
+			os.Exit(0)
 		case "-h", "--help":
 			fmt.Println(usage)
 			os.Exit(0)
@@ -79,8 +88,8 @@ func parseArgs(args []string) (*options, error) {
 }
 
 // collectInput merges template variables from frontmatter defaults, the
-// --data file, and stdin, in that precedence order.
-func collectInput(p *Prompt, dataPath string) (map[string]any, error) {
+// --data file, and stdin (nil when not piped), in that precedence order.
+func collectInput(p *Prompt, dataPath string, stdin io.Reader) (map[string]any, error) {
 	data := map[string]any{}
 	for k, v := range p.Frontmatter.Input.Default {
 		data[k] = v
@@ -98,8 +107,8 @@ func collectInput(p *Prompt, dataPath string) (map[string]any, error) {
 			data[k] = v
 		}
 	}
-	if stat, err := os.Stdin.Stat(); err == nil && stat.Mode()&os.ModeCharDevice == 0 {
-		raw, err := io.ReadAll(os.Stdin)
+	if stdin != nil {
+		raw, err := io.ReadAll(stdin)
 		if err != nil {
 			return nil, fmt.Errorf("reading stdin: %w", err)
 		}
@@ -151,7 +160,11 @@ func run() error {
 		return err
 	}
 
-	input, err := collectInput(prompt, opts.dataPath)
+	var stdin io.Reader
+	if stat, err := os.Stdin.Stat(); err == nil && stat.Mode()&os.ModeCharDevice == 0 {
+		stdin = os.Stdin
+	}
+	input, err := collectInput(prompt, opts.dataPath, stdin)
 	if err != nil {
 		return err
 	}

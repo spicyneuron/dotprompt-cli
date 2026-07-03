@@ -1,4 +1,4 @@
-module dotprompt-cli
+module github.com/spicyneuron/dotprompt-cli
 
 go 1.26
 

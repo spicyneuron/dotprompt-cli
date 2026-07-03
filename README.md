@@ -1,0 +1,100 @@
+# dotprompt-cli
+
+Run local [.prompt](https://github.com/google/dotprompt) files against any OpenAI-compatible backend.
+
+```sh
+dotprompt-cli path/to/file.prompt
+```
+
+## Install
+
+```sh
+go install github.com/spicyneuron/dotprompt-cli@latest
+```
+
+## Quickstart
+
+`greet.prompt`:
+
+```handlebars
+---
+model: openai/<model>
+config:
+  temperature: 0.3
+input:
+  default:
+    language: English
+---
+{{role "system"}}
+You are a terse assistant. Reply in {{language}}.
+{{role "user"}}
+Say hello to {{name}}.
+```
+
+```sh
+export OPENAI_API_KEY=sk-...
+echo '{"name": "Ada", "language": "French"}' | dotprompt-cli greet.prompt
+# Bonjour Ada.
+```
+
+Add `--dry-run` to print the resolved request (messages, model, config) as JSON without calling a model.
+
+## Input
+
+Template variables are merged in precedence order (lowest to highest):
+
+1. `input.default` in the prompt frontmatter
+2. `--data file.json`
+3. stdin
+
+Piped stdin that is a JSON object is merged as variables. Any other piped text is available to the template as `{{stdin}}`:
+
+```sh
+cat notes.txt | dotprompt-cli summarize.prompt
+```
+
+## Providers
+
+The `model` field is `provider/model`. `openai` and `anthropic` are built in and need only `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. Other providers are defined in `~/.config/dotprompt-cli/config.yaml`:
+
+```yaml
+default_model: local/llama3   # used when a prompt has no model
+providers:
+  local:
+    base_url: http://localhost:11434/v1
+    api_key: unused             # or api_key_env: MY_KEY_VAR
+    headers:                    # optional extra request headers
+      X-Custom: value
+    insecure_skip_verify: true  # optional; allows self-signed TLS, warns loudly
+```
+
+Anthropic is reached through its [OpenAI-compatible endpoint](https://docs.anthropic.com/en/api/openai-sdk), so every provider speaks the same chat-completions protocol.
+
+## Flags
+
+```txt
+--dry-run        Print the resolved model request without calling a model
+--data <file>    JSON file with template input variables
+--model <ref>    Override the model, as provider/model
+--config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
+--version        Print version
+```
+
+## Dotprompt subset
+
+This tool implements a practical subset of the Dotprompt spec ([frontmatter](https://google.github.io/dotprompt/reference/frontmatter/), [templates](https://google.github.io/dotprompt/reference/template/)):
+
+Supported:
+
+- YAML frontmatter: `model`, `config` (`temperature`, `topP`, `maxOutputTokens`, `stopSequences`), `input.default`, `output.format` (`text` or `json`)
+- Handlebars templates with common control flow (`#if`, `#each`, ...)
+- `{{role "system"}}` / `{{role "user"}}` / `{{role "model"}}` message markers
+- `{{json value}}` helper
+
+Not supported: tool calling, schema validation (`output.schema` is parsed and shown in `--dry-run` only), multimodal content, streaming, prompt variants, partials, and prompt registries.
+
+Deviations from the spec:
+
+- `model` must be `provider/model` and routes via the config file rather than a Genkit plugin registry.
+- Raw (non-JSON) stdin is exposed as `{{stdin}}` — a CLI convenience, not part of Dotprompt.
+- `output.format: json` maps to the OpenAI `response_format: json_object` request field.
