@@ -1,97 +1,124 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
-	"math"
+	"io"
 	"net/http"
 	"os"
-
-	openai "github.com/sashabaranov/go-openai"
+	"strings"
 )
 
-// BuildRequest maps the prompt's frontmatter config and rendered messages to
-// an OpenAI-compatible chat completion request.
-func BuildRequest(p *Prompt, model string, messages []Message) (openai.ChatCompletionRequest, error) {
-	req := openai.ChatCompletionRequest{Model: model}
-	for _, m := range messages {
-		req.Messages = append(req.Messages, openai.ChatCompletionMessage{Role: m.Role, Content: m.Content})
+// configFieldNames maps Dotprompt config fields to their OpenAI wire names.
+var configFieldNames = map[string]string{
+	"topP":            "top_p",
+	"topK":            "top_k",
+	"maxOutputTokens": "max_tokens",
+	"stopSequences":   "stop",
+}
+
+// BuildRequest assembles the chat completion request body. Dotprompt config
+// fields are translated to wire names; all other fields pass through
+// verbatim, so provider-specific samplers (min_p, seed, ...) need no
+// explicit support here.
+func BuildRequest(p *Prompt, model string, messages []Message) (map[string]any, error) {
+	body := map[string]any{
+		"model":    model,
+		"messages": messages,
 	}
 	for key, value := range p.Frontmatter.Config {
-		switch key {
-		case "temperature":
-			req.Temperature = float32(toFloat(value))
-			if req.Temperature == 0 {
-				// go-openai omits zero values; this sentinel keeps an
-				// explicit temperature: 0 on the wire.
-				req.Temperature = math.SmallestNonzeroFloat32
-			}
-		case "topP":
-			req.TopP = float32(toFloat(value))
-		case "maxOutputTokens":
-			req.MaxTokens = int(toFloat(value))
-		case "stopSequences":
-			seqs, _ := value.([]any)
-			for _, s := range seqs {
-				req.Stop = append(req.Stop, fmt.Sprint(s))
-			}
-		default:
-			fmt.Fprintf(os.Stderr, "warning: ignoring unsupported config field %q\n", key)
+		if wire, ok := configFieldNames[key]; ok {
+			key = wire
 		}
+		body[key] = value
 	}
-	switch p.Frontmatter.Output.Format {
+
+	format := p.Frontmatter.Output.Format
+	if format == "" && p.Frontmatter.Output.Schema != nil {
+		format = "json"
+	}
+	switch format {
 	case "", "text":
 	case "json":
-		req.ResponseFormat = &openai.ChatCompletionResponseFormat{
-			Type: openai.ChatCompletionResponseFormatTypeJSONObject,
+		if schema := p.Frontmatter.Output.Schema; schema != nil {
+			body["response_format"] = map[string]any{
+				"type":        "json_schema",
+				"json_schema": map[string]any{"name": "output", "schema": schema},
+			}
+		} else {
+			body["response_format"] = map[string]any{"type": "json_object"}
 		}
 	default:
-		return req, fmt.Errorf("unsupported output format %q (want text or json)", p.Frontmatter.Output.Format)
+		return nil, fmt.Errorf("unsupported output format %q (want text or json)", format)
 	}
-	return req, nil
+	return body, nil
 }
 
-func toFloat(v any) float64 {
-	switch n := v.(type) {
-	case int:
-		return float64(n)
-	case float64:
-		return n
-	}
-	return 0
+type chatResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
 }
 
-// Execute sends the request to the endpoint and returns the response text.
-func Execute(ctx context.Context, ep *Endpoint, req openai.ChatCompletionRequest) (string, error) {
-	cfg := openai.DefaultConfig(ep.APIKey)
-	cfg.BaseURL = ep.BaseURL
-	transport := http.DefaultTransport
+// Execute posts the request body to the endpoint's chat completions API and
+// returns the first choice's content.
+func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (string, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+	url := strings.TrimSuffix(ep.BaseURL, "/") + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if ep.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+ep.APIKey)
+	}
+	for k, v := range ep.Headers {
+		req.Header.Set(k, v)
+	}
+
+	client := &http.Client{}
 	if ep.InsecureSkipVerify {
 		fmt.Fprintf(os.Stderr, "WARNING: TLS certificate verification disabled for provider %q\n", ep.Provider)
-		transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
-	cfg.HTTPClient = &http.Client{Transport: &headerTransport{base: transport, headers: ep.Headers}}
 
-	resp, err := openai.NewClientWithConfig(cfg).CreateChatCompletion(ctx, req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", ep.Provider, err)
 	}
-	if len(resp.Choices) == 0 {
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", ep.Provider, err)
+	}
+
+	var parsed chatResponse
+	json.Unmarshal(raw, &parsed) // best effort; failures surface as errors below
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		msg := strings.TrimSpace(string(raw))
+		if parsed.Error != nil && parsed.Error.Message != "" {
+			msg = parsed.Error.Message
+		}
+		if len(msg) > 500 {
+			msg = msg[:500] + "..."
+		}
+		return "", fmt.Errorf("%s: %s: %s", ep.Provider, resp.Status, msg)
+	}
+	if len(parsed.Choices) == 0 {
 		return "", fmt.Errorf("%s: response contained no choices", ep.Provider)
 	}
-	return resp.Choices[0].Message.Content, nil
-}
-
-// headerTransport adds configured extra headers to every request.
-type headerTransport struct {
-	base    http.RoundTripper
-	headers map[string]string
-}
-
-func (t *headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	for k, v := range t.headers {
-		r.Header.Set(k, v)
-	}
-	return t.base.RoundTrip(r)
+	return parsed.Choices[0].Message.Content, nil
 }

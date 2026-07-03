@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/mailgun/raymond/v2"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
 )
 
@@ -17,10 +19,11 @@ type Frontmatter struct {
 	Config map[string]any `yaml:"config"`
 	Input  struct {
 		Default map[string]any `yaml:"default"`
+		Schema  any            `yaml:"schema"`
 	} `yaml:"input"`
 	Output struct {
-		Format string `yaml:"format" json:"format,omitempty"`
-		Schema any    `yaml:"schema" json:"schema,omitempty"`
+		Format string `yaml:"format"`
+		Schema any    `yaml:"schema"`
 	} `yaml:"output"`
 }
 
@@ -71,6 +74,16 @@ func ParsePromptFile(path string) (*Prompt, error) {
 		if err := yaml.Unmarshal([]byte(rest[:loc[0]]), &p.Frontmatter); err != nil {
 			return nil, fmt.Errorf("%s: invalid frontmatter: %w", path, err)
 		}
+		if s := p.Frontmatter.Input.Schema; s != nil {
+			if p.Frontmatter.Input.Schema, err = normalizeSchema(s); err != nil {
+				return nil, fmt.Errorf("%s: input schema: %w", path, err)
+			}
+		}
+		if s := p.Frontmatter.Output.Schema; s != nil {
+			if p.Frontmatter.Output.Schema, err = normalizeSchema(s); err != nil {
+				return nil, fmt.Errorf("%s: output schema: %w", path, err)
+			}
+		}
 		p.Template = strings.TrimPrefix(rest[loc[1]:], "\n")
 	}
 	return p, nil
@@ -108,4 +121,37 @@ func (p *Prompt) Render(data map[string]any) ([]Message, error) {
 		return nil, fmt.Errorf("prompt rendered to no content")
 	}
 	return messages, nil
+}
+
+// ValidateSchema checks value against a JSON Schema from frontmatter.
+// Both are round-tripped through JSON so YAML-decoded types satisfy the
+// validator's decoding expectations.
+func ValidateSchema(schema, value any, subject string) error {
+	norm := func(v any) (any, error) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		return jsonschema.UnmarshalJSON(bytes.NewReader(b))
+	}
+	schemaDoc, err := norm(schema)
+	if err != nil {
+		return fmt.Errorf("%s schema: %w", subject, err)
+	}
+	compiler := jsonschema.NewCompiler()
+	if err := compiler.AddResource("inline:///schema.json", schemaDoc); err != nil {
+		return fmt.Errorf("%s schema: %w", subject, err)
+	}
+	compiled, err := compiler.Compile("inline:///schema.json")
+	if err != nil {
+		return fmt.Errorf("%s schema: %w", subject, err)
+	}
+	instance, err := norm(value)
+	if err != nil {
+		return fmt.Errorf("%s: %w", subject, err)
+	}
+	if err := compiled.Validate(instance); err != nil {
+		return fmt.Errorf("%s does not match schema: %w", subject, err)
+	}
+	return nil
 }

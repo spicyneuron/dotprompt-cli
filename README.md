@@ -86,15 +86,44 @@ This tool implements a practical subset of the Dotprompt spec ([frontmatter](htt
 
 Supported:
 
-- YAML frontmatter: `model`, `config` (`temperature`, `topP`, `maxOutputTokens`, `stopSequences`), `input.default`, `output.format` (`text` or `json`)
+- YAML frontmatter: `model`, `config`, `input.default`, `input.schema`, `output.format` (`text` or `json`), `output.schema`
 - Handlebars templates with common control flow (`#if`, `#each`, ...)
 - `{{role "system"}}` / `{{role "user"}}` / `{{role "model"}}` message markers
 - `{{json value}}` helper
 
-Not supported: tool calling, schema validation (`output.schema` is parsed and shown in `--dry-run` only), multimodal content, streaming, prompt variants, partials, and prompt registries.
+Not supported: tool calling, multimodal content, streaming, prompt variants, partials, named schema references, and prompt registries.
 
 Deviations from the spec:
 
 - `model` must be `provider/model` and routes via the config file rather than a Genkit plugin registry.
 - Raw (non-JSON) stdin is exposed as `{{stdin}}` — a CLI convenience, not part of Dotprompt.
-- `output.format: json` maps to the OpenAI `response_format: json_object` request field.
+
+### Config passthrough
+
+The Dotprompt names `topP`, `topK`, `maxOutputTokens`, and `stopSequences` are translated to their wire names (`top_p`, `top_k`, `max_tokens`, `stop`). Every other `config` field is sent to the provider verbatim, so provider-specific samplers just work:
+
+```yaml
+config:
+  temperature: 0.7
+  min_p: 0.05      # sent as-is
+  seed: 42         # sent as-is
+```
+
+Use `--dry-run` to see the exact request body.
+
+### Schemas
+
+`input.schema` validates merged input variables before rendering; a mismatch fails with a non-zero exit. `output.schema` implies JSON output, is sent as `response_format: json_schema` so capable servers enforce it during generation, and the response is validated locally after the fact (printed either way; validation failure sets a non-zero exit).
+
+Schemas are written in [Picoschema](https://google.github.io/dotprompt/reference/picoschema/), Dotprompt's compact schema notation:
+
+```yaml
+output:
+  schema:
+    language: string, the detected language
+    greeting: string
+    formality?(enum): [FORMAL, INFORMAL]   # "?" marks optional fields
+    tags?(array): string
+```
+
+As in upstream Dotprompt, a schema whose top level contains `type` or `properties` is treated as raw JSON Schema instead — useful for constraints picoschema can't express (`minLength`, `pattern`, numeric ranges, ...).

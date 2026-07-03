@@ -181,3 +181,25 @@ func TestRender(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateSchema(t *testing.T) {
+	// YAML-style schema: string keys, int values (not float64).
+	schema := map[string]any{
+		"type":       "object",
+		"required":   []any{"name"},
+		"properties": map[string]any{"name": map[string]any{"type": "string", "minLength": 1}},
+	}
+
+	if err := ValidateSchema(schema, map[string]any{"name": "Ada"}, "input"); err != nil {
+		t.Errorf("valid input rejected: %v", err)
+	}
+	if err := ValidateSchema(schema, map[string]any{}, "input"); err == nil {
+		t.Error("missing required field accepted")
+	}
+	if err := ValidateSchema(schema, map[string]any{"name": 42}, "input"); err == nil {
+		t.Error("wrong type accepted")
+	}
+	if err := ValidateSchema(map[string]any{"type": 42}, nil, "input"); err == nil {
+		t.Error("invalid schema accepted")
+	}
+}

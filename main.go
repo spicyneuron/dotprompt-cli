@@ -168,6 +168,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if schema := prompt.Frontmatter.Input.Schema; schema != nil {
+		if err := ValidateSchema(schema, input, "input"); err != nil {
+			return err
+		}
+	}
 	messages, err := prompt.Render(input)
 	if err != nil {
 		return err
@@ -181,14 +186,7 @@ func run() error {
 		preview := map[string]any{
 			"provider": endpoint.Provider,
 			"base_url": endpoint.BaseURL,
-			"model":    endpoint.Model,
-			"messages": messages,
-		}
-		if len(prompt.Frontmatter.Config) > 0 {
-			preview["config"] = prompt.Frontmatter.Config
-		}
-		if prompt.Frontmatter.Output.Format != "" || prompt.Frontmatter.Output.Schema != nil {
-			preview["output"] = prompt.Frontmatter.Output
+			"request":  req,
 		}
 		out, err := json.MarshalIndent(preview, "", "  ")
 		if err != nil {
@@ -203,6 +201,16 @@ func run() error {
 		return err
 	}
 	fmt.Println(text)
+
+	if schema := prompt.Frontmatter.Output.Schema; schema != nil {
+		var parsed any
+		if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+			return fmt.Errorf("output is not valid JSON: %w", err)
+		}
+		if err := ValidateSchema(schema, parsed, "output"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
