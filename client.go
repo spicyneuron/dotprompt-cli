@@ -17,33 +17,56 @@ import (
 	"time"
 )
 
-// configFieldNames maps Dotprompt config fields to their OpenAI wire names.
-var configFieldNames = map[string]string{
+// chatConfigFieldNames maps Dotprompt config fields to Chat Completions names.
+var chatConfigFieldNames = map[string]string{
 	"topP":            "top_p",
 	"topK":            "top_k",
 	"maxOutputTokens": "max_tokens",
 	"stopSequences":   "stop",
 }
 
-// BuildRequest assembles the chat completion request body. Dotprompt config
-// fields are translated to wire names; all other fields pass through
-// verbatim, so provider-specific samplers (min_p, seed, ...) need no
-// explicit support here.
-func BuildRequest(p *Prompt, model string, messages []Message) (map[string]any, error) {
+var responsesConfigFieldNames = map[string]string{
+	"topP":            "top_p",
+	"topK":            "top_k",
+	"maxOutputTokens": "max_output_tokens",
+	"max_tokens":      "max_output_tokens",
+	"stopSequences":   "stop",
+}
+
+func (ep *Endpoint) api() string {
+	if ep.API == apiResponses {
+		return apiResponses
+	}
+	return apiChatCompletions
+}
+
+// BuildRequest assembles a request for the endpoint's configured API.
+// Dotprompt config fields are translated to wire names; all other fields
+// pass through verbatim.
+func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, error) {
+	api := ep.api()
 	wireMessages := make([]any, len(messages))
 	for i, m := range messages {
-		content, err := messageContent(m.Content)
+		content, err := messageContent(m.Content, api)
 		if err != nil {
 			return nil, err
 		}
 		wireMessages[i] = map[string]any{"role": m.Role, "content": content}
 	}
 	body := map[string]any{
-		"model":    model,
-		"messages": wireMessages,
+		"model": ep.Model,
+	}
+	if api == apiResponses {
+		body["input"] = wireMessages
+	} else {
+		body["messages"] = wireMessages
+	}
+	configFields := chatConfigFieldNames
+	if api == apiResponses {
+		configFields = responsesConfigFieldNames
 	}
 	for key, value := range p.Frontmatter.Config {
-		if wire, ok := configFieldNames[key]; ok {
+		if wire, ok := configFields[key]; ok {
 			key = wire
 		}
 		body[key] = value
@@ -56,7 +79,16 @@ func BuildRequest(p *Prompt, model string, messages []Message) (map[string]any, 
 	switch format {
 	case "", "text":
 	case "json":
-		if schema := p.Frontmatter.Output.Schema; schema != nil {
+		schema := p.Frontmatter.Output.Schema
+		if api == apiResponses {
+			responseFormat := map[string]any{"type": "json_object"}
+			if schema != nil {
+				responseFormat = map[string]any{
+					"type": "json_schema", "name": "output", "schema": schema,
+				}
+			}
+			body["text"] = map[string]any{"format": responseFormat}
+		} else if schema != nil {
 			body["response_format"] = map[string]any{
 				"type":        "json_schema",
 				"json_schema": map[string]any{"name": "output", "schema": schema},
@@ -72,7 +104,7 @@ func BuildRequest(p *Prompt, model string, messages []Message) (map[string]any, 
 
 // messageContent returns the wire content for one message: a plain string,
 // or a text/image parts array when the message contains {{media}} markers.
-func messageContent(content string) (any, error) {
+func messageContent(content, api string) (any, error) {
 	locs := mediaMarkerRe.FindAllStringSubmatchIndex(content, -1)
 	if locs == nil {
 		return content, nil
@@ -80,13 +112,17 @@ func messageContent(content string) (any, error) {
 	var parts []any
 	addText := func(s string) {
 		if s = strings.TrimSpace(s); s != "" {
-			parts = append(parts, map[string]any{"type": "text", "text": s})
+			partType := "text"
+			if api == apiResponses {
+				partType = "input_text"
+			}
+			parts = append(parts, map[string]any{"type": partType, "text": s})
 		}
 	}
 	pos := 0
 	for _, loc := range locs {
 		addText(content[pos:loc[0]])
-		part, err := mediaPart(content[loc[2]:loc[3]])
+		part, err := mediaPart(content[loc[2]:loc[3]], api)
 		if err != nil {
 			return nil, err
 		}
@@ -101,8 +137,11 @@ func messageContent(content string) (any, error) {
 // shaped by MIME type: images as image_url, audio as input_audio, and
 // anything else as a file attachment. Remote URLs pass through as
 // image_url — the only part type servers fetch themselves.
-func mediaPart(ref string) (map[string]any, error) {
+func mediaPart(ref, api string) (map[string]any, error) {
 	if strings.Contains(ref, "://") {
+		if api == apiResponses {
+			return map[string]any{"type": "input_image", "image_url": ref}, nil
+		}
 		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": ref}}, nil
 	}
 
@@ -137,6 +176,12 @@ func mediaPart(ref string) (map[string]any, error) {
 
 	switch {
 	case strings.HasPrefix(mimeType, "image/"):
+		if api == apiResponses {
+			return map[string]any{
+				"type":      "input_image",
+				"image_url": "data:" + mimeType + ";base64," + encoded,
+			}, nil
+		}
 		return map[string]any{
 			"type":      "image_url",
 			"image_url": map[string]any{"url": "data:" + mimeType + ";base64," + encoded},
@@ -154,6 +199,13 @@ func mediaPart(ref string) (map[string]any, error) {
 			"input_audio": map[string]any{"data": encoded, "format": format},
 		}, nil
 	default:
+		if api == apiResponses {
+			return map[string]any{
+				"type":      "input_file",
+				"filename":  name,
+				"file_data": "data:" + mimeType + ";base64," + encoded,
+			}, nil
+		}
 		return map[string]any{
 			"type": "file",
 			"file": map[string]any{
@@ -164,16 +216,17 @@ func mediaPart(ref string) (map[string]any, error) {
 	}
 }
 
+type tokenDetails struct {
+	CachedTokens    *int `json:"cached_tokens"`
+	ReasoningTokens *int `json:"reasoning_tokens"`
+}
+
 type apiUsage struct {
-	PromptTokens     *int `json:"prompt_tokens"`
-	CompletionTokens *int `json:"completion_tokens"`
-	PromptDetails    *struct {
-		CachedTokens *int `json:"cached_tokens"`
-	} `json:"prompt_tokens_details"`
-	CompletionDetails *struct {
-		ReasoningTokens *int `json:"reasoning_tokens"`
-	} `json:"completion_tokens_details"`
-	Cost *float64 `json:"cost"`
+	PromptTokens      *int          `json:"prompt_tokens"`
+	CompletionTokens  *int          `json:"completion_tokens"`
+	PromptDetails     *tokenDetails `json:"prompt_tokens_details"`
+	CompletionDetails *tokenDetails `json:"completion_tokens_details"`
+	Cost              *float64      `json:"cost"`
 }
 
 type Metrics struct {
@@ -223,12 +276,74 @@ type streamResponse struct {
 	} `json:"error"`
 }
 
+type responsesUsage struct {
+	InputTokens   *int          `json:"input_tokens"`
+	OutputTokens  *int          `json:"output_tokens"`
+	InputDetails  *tokenDetails `json:"input_tokens_details"`
+	OutputDetails *tokenDetails `json:"output_tokens_details"`
+	Cost          *float64      `json:"cost"`
+}
+
+func (u *responsesUsage) apiUsage() *apiUsage {
+	if u == nil {
+		return nil
+	}
+	usage := &apiUsage{
+		PromptTokens:      u.InputTokens,
+		CompletionTokens:  u.OutputTokens,
+		PromptDetails:     u.InputDetails,
+		CompletionDetails: u.OutputDetails,
+		Cost:              u.Cost,
+	}
+	return usage
+}
+
+type responsesResponse struct {
+	ID                string `json:"id"`
+	Model             string `json:"model"`
+	Status            string `json:"status"`
+	IncompleteDetails *struct {
+		Reason string `json:"reason"`
+	} `json:"incomplete_details"`
+	Output []struct {
+		Type    string `json:"type"`
+		Content []struct {
+			Type    string `json:"type"`
+			Text    string `json:"text"`
+			Refusal string `json:"refusal"`
+		} `json:"content"`
+	} `json:"output"`
+	Usage *responsesUsage `json:"usage"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func (r responsesResponse) incompleteReason() string {
+	if r.IncompleteDetails != nil && r.IncompleteDetails.Reason != "" {
+		return r.IncompleteDetails.Reason
+	}
+	return "unknown reason"
+}
+
+type responsesStreamEvent struct {
+	Type     string            `json:"type"`
+	Delta    string            `json:"delta"`
+	Refusal  string            `json:"refusal"`
+	Message  string            `json:"message"`
+	Response responsesResponse `json:"response"`
+}
+
 func postRequest(ctx context.Context, ep *Endpoint, body map[string]any) (*http.Response, time.Time, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	url := strings.TrimSuffix(ep.BaseURL, "/") + "/chat/completions"
+	path := "/chat/completions"
+	if ep.api() == apiResponses {
+		path = "/responses"
+	}
+	url := strings.TrimSuffix(ep.BaseURL, "/") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return nil, time.Time{}, err
@@ -303,8 +418,7 @@ func executionMetrics(id, model string, usage *apiUsage, elapsed time.Duration, 
 	return metrics
 }
 
-// Execute posts a buffered chat-completions request and retains response
-// metadata alongside the first choice's content.
+// Execute posts a buffered model request and retains response metadata.
 func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionResult, error) {
 	resp, started, err := postRequest(ctx, ep, body)
 	if err != nil {
@@ -320,6 +434,49 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 	}
 	elapsed := time.Since(started)
 
+	if ep.api() == apiResponses {
+		var parsed responsesResponse
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
+		}
+		if parsed.Error != nil {
+			return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, parsed.Error.Message)
+		}
+		if parsed.Status == "failed" {
+			return ExecutionResult{}, fmt.Errorf("%s: response failed", ep.Provider)
+		}
+		if parsed.Status == "incomplete" {
+			return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, parsed.incompleteReason())
+		}
+		var text strings.Builder
+		var refusal strings.Builder
+		foundText := false
+		for _, item := range parsed.Output {
+			if item.Type != "message" {
+				continue
+			}
+			for _, content := range item.Content {
+				if content.Type == "output_text" {
+					foundText = true
+					text.WriteString(content.Text)
+				}
+				if content.Type == "refusal" {
+					refusal.WriteString(content.Refusal)
+				}
+			}
+		}
+		if refusal.Len() > 0 {
+			return ExecutionResult{}, fmt.Errorf("%s: model refused: %s", ep.Provider, refusal.String())
+		}
+		if !foundText {
+			return ExecutionResult{}, fmt.Errorf("%s: response contained no output text", ep.Provider)
+		}
+		return ExecutionResult{
+			Text:    text.String(),
+			Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage.apiUsage(), elapsed, nil),
+		}, nil
+	}
+
 	var parsed chatResponse
 	json.Unmarshal(raw, &parsed) // best effort; failures surface as errors below
 	if len(parsed.Choices) == 0 {
@@ -331,13 +488,13 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 	}, nil
 }
 
-func enableStreaming(body map[string]any, includeUsage bool) map[string]any {
+func enableStreaming(ep *Endpoint, body map[string]any, includeUsage bool) map[string]any {
 	streamBody := make(map[string]any, len(body)+2)
 	for key, value := range body {
 		streamBody[key] = value
 	}
 	streamBody["stream"] = true
-	if includeUsage {
+	if includeUsage && ep.api() == apiChatCompletions {
 		streamOptions := map[string]any{"include_usage": true}
 		if configured, ok := body["stream_options"].(map[string]any); ok {
 			streamOptions = make(map[string]any, len(configured)+1)
@@ -354,7 +511,7 @@ func enableStreaming(body map[string]any, includeUsage bool) map[string]any {
 // ExecuteStream writes content deltas as they arrive and returns the complete
 // text plus metadata. TTFT is measured at the first non-empty content delta.
 func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out io.Writer, includeUsage bool) (ExecutionResult, error) {
-	resp, started, err := postRequest(ctx, ep, enableStreaming(body, includeUsage))
+	resp, started, err := postRequest(ctx, ep, enableStreaming(ep, body, includeUsage))
 	if err != nil {
 		return ExecutionResult{}, err
 	}
@@ -367,6 +524,8 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	var id, model string
 	var usage *apiUsage
 	var ttft *time.Duration
+	var refusal strings.Builder
+	responseCompleted := false
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
 	for scanner.Scan() {
@@ -382,39 +541,87 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			continue
 		}
 
-		var chunk streamResponse
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
-		}
-		if chunk.Error != nil {
-			return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, chunk.Error.Message)
-		}
-		if chunk.ID != "" {
-			id = chunk.ID
-		}
-		if chunk.Model != "" {
-			model = chunk.Model
-		}
-		if chunk.Usage != nil {
-			usage = chunk.Usage
-		}
-		for _, choice := range chunk.Choices {
-			content := choice.Delta.Content
-			if content == "" {
-				continue
+		var content string
+		if ep.api() == apiResponses {
+			var event responsesStreamEvent
+			if err := json.Unmarshal([]byte(data), &event); err != nil {
+				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
-			if ttft == nil {
-				first := time.Since(started)
-				ttft = &first
+			if event.Type == "error" {
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, event.Message)
 			}
-			if _, err := io.WriteString(out, content); err != nil {
-				return ExecutionResult{}, err
+			if event.Response.Error != nil {
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, event.Response.Error.Message)
 			}
-			text.WriteString(content)
+			if event.Response.ID != "" {
+				id = event.Response.ID
+			}
+			if event.Response.Model != "" {
+				model = event.Response.Model
+			}
+			if event.Response.Usage != nil {
+				usage = event.Response.Usage.apiUsage()
+			}
+			switch event.Type {
+			case "response.completed":
+				responseCompleted = true
+			case "response.failed":
+				return ExecutionResult{}, fmt.Errorf("%s: response failed", ep.Provider)
+			case "response.incomplete":
+				return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, event.Response.incompleteReason())
+			case "response.refusal.delta":
+				refusal.WriteString(event.Delta)
+			case "response.refusal.done":
+				if event.Refusal != "" {
+					refusal.Reset()
+					refusal.WriteString(event.Refusal)
+				}
+			case "response.output_text.delta":
+				content = event.Delta
+			}
+		} else {
+			var chunk streamResponse
+			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
+			}
+			if chunk.Error != nil {
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, chunk.Error.Message)
+			}
+			if chunk.ID != "" {
+				id = chunk.ID
+			}
+			if chunk.Model != "" {
+				model = chunk.Model
+			}
+			if chunk.Usage != nil {
+				usage = chunk.Usage
+			}
+			for _, choice := range chunk.Choices {
+				content += choice.Delta.Content
+			}
 		}
+		if content == "" {
+			continue
+		}
+		if ttft == nil {
+			first := time.Since(started)
+			ttft = &first
+		}
+		if _, err := io.WriteString(out, content); err != nil {
+			return ExecutionResult{}, err
+		}
+		text.WriteString(content)
 	}
 	if err := scanner.Err(); err != nil {
 		return ExecutionResult{}, fmt.Errorf("%s: %w", ep.Provider, err)
+	}
+	if ep.api() == apiResponses {
+		if !responseCompleted {
+			return ExecutionResult{}, fmt.Errorf("%s: stream ended before terminal response event", ep.Provider)
+		}
+		if refusal.Len() > 0 {
+			return ExecutionResult{}, fmt.Errorf("%s: model refused: %s", ep.Provider, refusal.String())
+		}
 	}
 	elapsed := time.Since(started)
 	return ExecutionResult{

@@ -48,7 +48,7 @@ Full prompt:
   config:
     temperature: 0.2
     top_p: 0.9
-    max_tokens: 200
+    maxOutputTokens: 200
   input:
     default:
       question: Describe this image.
@@ -224,23 +224,28 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	req, err := BuildRequest(prompt, endpoint.Model, messages)
+	req, err := BuildRequest(prompt, endpoint, messages)
 	if err != nil {
 		return err
 	}
 
 	if opts.dryRun {
 		if opts.stream {
-			req = enableStreaming(req, opts.metrics)
+			req = enableStreaming(endpoint, req, opts.metrics)
 		}
 		// Truncate embedded media (image urls, file data, audio data) so
 		// the preview stays readable. Text parts keep their value at the
 		// part's top level and are left alone.
-		if msgs, ok := req["messages"].([]any); ok {
+		for _, field := range []string{"messages", "input"} {
+			msgs, _ := req[field].([]any)
 			for _, m := range msgs {
 				parts, _ := m.(map[string]any)["content"].([]any)
 				for _, part := range parts {
-					for _, inner := range part.(map[string]any) {
+					for key, inner := range part.(map[string]any) {
+						if value, ok := inner.(string); ok && len(value) > 120 {
+							part.(map[string]any)[key] = fmt.Sprintf("%s... (%d bytes)", value[:80], len(value))
+							continue
+						}
 						payload, ok := inner.(map[string]any)
 						if !ok {
 							continue

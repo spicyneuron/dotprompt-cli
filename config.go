@@ -9,8 +9,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ProviderConfig describes how to reach one OpenAI-compatible endpoint.
+const (
+	apiChatCompletions = "chat_completions"
+	apiResponses       = "responses"
+)
+
+// ProviderConfig describes how to reach one model endpoint.
 type ProviderConfig struct {
+	API                string            `yaml:"api"`
 	BaseURL            string            `yaml:"base_url"`
 	APIKey             string            `yaml:"api_key"`
 	APIKeyEnv          string            `yaml:"api_key_env"`
@@ -27,7 +33,7 @@ type Config struct {
 
 // builtinProviders are usable without any config file, given the API key env var.
 var builtinProviders = map[string]ProviderConfig{
-	"openai":    {BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY"},
+	"openai":    {API: apiResponses, BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY"},
 	"anthropic": {BaseURL: "https://api.anthropic.com/v1", APIKeyEnv: "ANTHROPIC_API_KEY"},
 }
 
@@ -81,12 +87,20 @@ func (c *Config) ResolveEndpoint(modelRef string) (*Endpoint, error) {
 	pc, found := c.Providers[provider]
 	if !found {
 		pc, found = builtinProviders[provider]
+	} else if pc.API == "" {
+		pc.API = builtinProviders[provider].API
 	}
 	if !found {
 		return nil, fmt.Errorf("unknown provider %q: define it under providers in %s", provider, DefaultConfigPath())
 	}
 	if pc.BaseURL == "" {
 		return nil, fmt.Errorf("provider %q has no base_url configured", provider)
+	}
+	if pc.API == "" {
+		pc.API = apiChatCompletions
+	}
+	if pc.API != apiChatCompletions && pc.API != apiResponses {
+		return nil, fmt.Errorf("provider %q has unsupported api %q (want chat_completions or responses)", provider, pc.API)
 	}
 	if pc.APIKey == "" && pc.APIKeyEnv != "" {
 		pc.APIKey = os.Getenv(pc.APIKeyEnv)

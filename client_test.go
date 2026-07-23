@@ -27,7 +27,7 @@ func TestBuildRequest(t *testing.T) {
 	}
 	p.Frontmatter.Output.Format = "json"
 
-	body, err := BuildRequest(p, "utility", []Message{{Role: "user", Content: "hi"}})
+	body, err := BuildRequest(p, &Endpoint{Model: "utility"}, []Message{{Role: "user", Content: "hi"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestBuildRequest(t *testing.T) {
 func TestBuildRequestTemperatureZero(t *testing.T) {
 	p := &Prompt{}
 	p.Frontmatter.Config = map[string]any{"temperature": 0}
-	body, err := BuildRequest(p, "m", nil)
+	body, err := BuildRequest(p, &Endpoint{Model: "m"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestBuildRequestOutputSchema(t *testing.T) {
 	p := &Prompt{}
 	p.Frontmatter.Output.Schema = schema // format unset: schema implies json
 
-	body, err := BuildRequest(p, "m", nil)
+	body, err := BuildRequest(p, &Endpoint{Model: "m"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +76,45 @@ func TestBuildRequestOutputSchema(t *testing.T) {
 	}
 	if !reflect.DeepEqual(body["response_format"], want) {
 		t.Errorf("response_format = %#v, want %#v", body["response_format"], want)
+	}
+}
+
+func TestBuildResponsesRequest(t *testing.T) {
+	schema := map[string]any{"type": "object"}
+	p := &Prompt{}
+	p.Frontmatter.Config = map[string]any{
+		"temperature":     0.2,
+		"topP":            0.8,
+		"maxOutputTokens": 250,
+	}
+	p.Frontmatter.Output.Schema = schema
+	ep := &Endpoint{Model: "gpt-5", ProviderConfig: ProviderConfig{API: apiResponses}}
+
+	body, err := BuildRequest(p, ep, []Message{
+		{Role: "system", Content: "Be concise."},
+		{Role: "user", Content: "Describe <<<dotprompt:media:https://x.test/image.png>>>"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"model": "gpt-5",
+		"input": []any{
+			map[string]any{"role": "system", "content": "Be concise."},
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "input_text", "text": "Describe"},
+				map[string]any{"type": "input_image", "image_url": "https://x.test/image.png"},
+			}},
+		},
+		"temperature":       0.2,
+		"top_p":             0.8,
+		"max_output_tokens": 250,
+		"text": map[string]any{"format": map[string]any{
+			"type": "json_schema", "name": "output", "schema": schema,
+		}},
+	}
+	if !reflect.DeepEqual(body, want) {
+		t.Errorf("body = %#v, want %#v", body, want)
 	}
 }
 
@@ -89,7 +128,7 @@ func TestMessageContent(t *testing.T) {
 	wantDataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("\xff\xd8\xff\xe0fake"))
 
 	t.Run("plain text stays a string", func(t *testing.T) {
-		got, err := messageContent("just text")
+		got, err := messageContent("just text", apiChatCompletions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +138,7 @@ func TestMessageContent(t *testing.T) {
 	})
 
 	t.Run("local file embeds as data url", func(t *testing.T) {
-		got, err := messageContent("Describe this: <<<dotprompt:media:" + imgPath + ">>> briefly")
+		got, err := messageContent("Describe this: <<<dotprompt:media:"+imgPath+">>> briefly", apiChatCompletions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +153,7 @@ func TestMessageContent(t *testing.T) {
 	})
 
 	t.Run("remote and data urls pass through", func(t *testing.T) {
-		got, err := messageContent("<<<dotprompt:media:https://x.test/a.png>>>")
+		got, err := messageContent("<<<dotprompt:media:https://x.test/a.png>>>", apiChatCompletions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,7 +170,7 @@ func TestMessageContent(t *testing.T) {
 			t.Skip("no home dir")
 		}
 		// The error names the path actually tried, proving expansion.
-		_, err = mediaPart("~/dotprompt-cli-missing.jpg")
+		_, err = mediaPart("~/dotprompt-cli-missing.jpg", apiChatCompletions)
 		want := filepath.Join(home, "dotprompt-cli-missing.jpg")
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("got err %v, want it to reference %q", err, want)
@@ -139,7 +178,7 @@ func TestMessageContent(t *testing.T) {
 	})
 
 	t.Run("missing file errors", func(t *testing.T) {
-		_, err := messageContent("<<<dotprompt:media:nope.jpg>>>")
+		_, err := messageContent("<<<dotprompt:media:nope.jpg>>>", apiChatCompletions)
 		if err == nil || !strings.Contains(err.Error(), "nope.jpg") {
 			t.Fatalf("got err %v", err)
 		}
@@ -150,7 +189,7 @@ func TestMessageContent(t *testing.T) {
 		if err := os.WriteFile(pdfPath, []byte("%PDF-1.4 fake"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got, err := mediaPart(pdfPath)
+		got, err := mediaPart(pdfPath, apiChatCompletions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,7 +210,7 @@ func TestMessageContent(t *testing.T) {
 		if err := os.WriteFile(mp3Path, []byte("ID3fake"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got, err := mediaPart(mp3Path)
+		got, err := mediaPart(mp3Path, apiChatCompletions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,14 +227,14 @@ func TestMessageContent(t *testing.T) {
 	})
 
 	t.Run("non-base64 data url errors", func(t *testing.T) {
-		_, err := mediaPart("data:text/plain,hello")
+		_, err := mediaPart("data:text/plain,hello", apiChatCompletions)
 		if err == nil || !strings.Contains(err.Error(), "base64") {
 			t.Fatalf("got err %v", err)
 		}
 	})
 
 	t.Run("data url is shaped by its mime type", func(t *testing.T) {
-		got, err := mediaPart("data:application/pdf;base64,Zm9v")
+		got, err := mediaPart("data:application/pdf;base64,Zm9v", apiChatCompletions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,10 +245,32 @@ func TestMessageContent(t *testing.T) {
 	})
 }
 
+func TestResponsesFileContent(t *testing.T) {
+	pdfPath := filepath.Join(t.TempDir(), "doc.pdf")
+	if err := os.WriteFile(pdfPath, []byte("%PDF-1.4 fake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := messageContent("Read <<<dotprompt:media:"+pdfPath+">>>", apiResponses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []any{
+		map[string]any{"type": "input_text", "text": "Read"},
+		map[string]any{
+			"type":      "input_file",
+			"filename":  "doc.pdf",
+			"file_data": "data:application/pdf;base64," + base64.StdEncoding.EncodeToString([]byte("%PDF-1.4 fake")),
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parts = %#v, want %#v", got, want)
+	}
+}
+
 func TestBuildRequestInvalidOutputFormat(t *testing.T) {
 	p := &Prompt{}
 	p.Frontmatter.Output.Format = "xml"
-	_, err := BuildRequest(p, "m", nil)
+	_, err := BuildRequest(p, &Endpoint{Model: "m"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "unsupported output format") {
 		t.Fatalf("got err %v", err)
 	}
@@ -297,6 +358,119 @@ func TestExecute(t *testing.T) {
 	}
 }
 
+func TestExecuteResponses(t *testing.T) {
+	var gotPath string
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{
+			"id":"resp-test",
+			"model":"gpt-5",
+			"status":"completed",
+			"output":[
+				{"type":"reasoning"},
+				{"type":"message","content":[
+					{"type":"output_text","text":"hel"},
+					{"type":"output_text","text":"lo"}
+				]}
+			],
+			"usage":{
+				"input_tokens":4,
+				"input_tokens_details":{"cached_tokens":2},
+				"output_tokens":3,
+				"output_tokens_details":{"reasoning_tokens":1}
+			}
+		}`)
+	}))
+	defer server.Close()
+
+	ep := &Endpoint{
+		Provider: "openai",
+		Model:    "gpt-5",
+		ProviderConfig: ProviderConfig{
+			API:     apiResponses,
+			BaseURL: server.URL + "/v1/",
+		},
+	}
+	result, err := Execute(context.Background(), ep, map[string]any{
+		"model": "gpt-5", "input": "ping",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/v1/responses" {
+		t.Errorf("path = %q", gotPath)
+	}
+	if gotBody["input"] != "ping" {
+		t.Errorf("input = %#v", gotBody["input"])
+	}
+	if result.Text != "hello" {
+		t.Errorf("text = %q", result.Text)
+	}
+	metrics := result.Metrics
+	if metrics.RequestID != "resp-test" || metrics.Model != "gpt-5" ||
+		metrics.PromptTokens == nil || *metrics.PromptTokens != 4 ||
+		metrics.CachedPromptTokens == nil || *metrics.CachedPromptTokens != 2 ||
+		metrics.CompletionTokens == nil || *metrics.CompletionTokens != 3 ||
+		metrics.ReasoningTokens == nil || *metrics.ReasoningTokens != 1 ||
+		metrics.TotalTokens == nil || *metrics.TotalTokens != 7 {
+		t.Errorf("metrics = %+v", metrics)
+	}
+}
+
+func TestExecuteResponsesOutcomes(t *testing.T) {
+	tests := []struct {
+		name     string
+		response string
+		wantErr  string
+	}{
+		{
+			name: "incomplete",
+			response: `{
+				"status":"incomplete",
+				"incomplete_details":{"reason":"max_output_tokens"},
+				"output":[{"type":"message","content":[{"type":"output_text","text":"partial"}]}]
+			}`,
+			wantErr: "response incomplete: max_output_tokens",
+		},
+		{
+			name: "refusal",
+			response: `{
+				"status":"completed",
+				"output":[{"type":"message","content":[{"type":"refusal","refusal":"I cannot help with that."}]}]
+			}`,
+			wantErr: "model refused: I cannot help with that.",
+		},
+		{
+			name:     "failed without error details",
+			response: `{"status":"failed"}`,
+			wantErr:  "response failed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, tt.response)
+			}))
+			defer server.Close()
+
+			ep := &Endpoint{
+				Provider:       "openai",
+				ProviderConfig: ProviderConfig{API: apiResponses, BaseURL: server.URL},
+			}
+			_, err := Execute(context.Background(), ep, map[string]any{})
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestExecuteStream(t *testing.T) {
 	var gotBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -345,10 +519,128 @@ func TestExecuteStream(t *testing.T) {
 	}
 }
 
+func TestExecuteResponsesStream(t *testing.T) {
+	var gotPath string
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "event: response.created\n")
+		io.WriteString(w, `data: {"type":"response.created","response":{"id":"resp-stream","model":"gpt-5"}}`+"\n\n")
+		io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"hel"}`+"\n\n")
+		io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"lo"}`+"\n\n")
+		io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp-stream","model":"gpt-5","usage":{"input_tokens":4,"input_tokens_details":{"cached_tokens":2},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":1}}}}`+"\n\n")
+	}))
+	defer server.Close()
+
+	ep := &Endpoint{
+		Provider:       "openai",
+		ProviderConfig: ProviderConfig{API: apiResponses, BaseURL: server.URL + "/v1"},
+	}
+	var output strings.Builder
+	result, err := ExecuteStream(context.Background(), ep, map[string]any{"model": "gpt-5"}, &output, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/v1/responses" {
+		t.Errorf("path = %q", gotPath)
+	}
+	if gotBody["stream"] != true {
+		t.Errorf("stream = %#v", gotBody["stream"])
+	}
+	if _, exists := gotBody["stream_options"]; exists {
+		t.Errorf("Responses request must not contain Chat Completions stream_options: %#v", gotBody)
+	}
+	if result.Text != "hello" || output.String() != "hello" {
+		t.Errorf("result text = %q, streamed output = %q", result.Text, output.String())
+	}
+	metrics := result.Metrics
+	if metrics.RequestID != "resp-stream" || metrics.Model != "gpt-5" ||
+		metrics.CachedPromptTokens == nil || *metrics.CachedPromptTokens != 2 ||
+		metrics.ReasoningTokens == nil || *metrics.ReasoningTokens != 1 ||
+		metrics.TotalTokens == nil || *metrics.TotalTokens != 6 ||
+		metrics.TTFTMilliseconds == nil {
+		t.Errorf("metrics = %+v", metrics)
+	}
+}
+
+func TestExecuteResponsesStreamOutcomes(t *testing.T) {
+	tests := []struct {
+		name       string
+		events     string
+		wantOutput string
+		wantErr    string
+	}{
+		{
+			name: "incomplete",
+			events: `data: {"type":"response.output_text.delta","delta":"partial"}
+
+data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
+`,
+			wantOutput: "partial",
+			wantErr:    "response incomplete: max_output_tokens",
+		},
+		{
+			name: "refusal",
+			events: `data: {"type":"response.refusal.delta","delta":"I cannot "}
+
+data: {"type":"response.refusal.delta","delta":"help."}
+
+data: {"type":"response.refusal.done","refusal":"I cannot help with that."}
+
+data: {"type":"response.completed","response":{"status":"completed"}}
+
+`,
+			wantErr: "model refused: I cannot help with that.",
+		},
+		{
+			name: "eof before terminal event",
+			events: `data: {"type":"response.output_text.delta","delta":"partial"}
+
+`,
+			wantOutput: "partial",
+			wantErr:    "stream ended before terminal response event",
+		},
+		{
+			name: "failed without error details",
+			events: `data: {"type":"response.failed","response":{"status":"failed"}}
+
+`,
+			wantErr: "response failed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, tt.events)
+			}))
+			defer server.Close()
+
+			ep := &Endpoint{
+				Provider:       "openai",
+				ProviderConfig: ProviderConfig{API: apiResponses, BaseURL: server.URL},
+			}
+			var output strings.Builder
+			_, err := ExecuteStream(context.Background(), ep, map[string]any{}, &output, true)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
+			}
+			if output.String() != tt.wantOutput {
+				t.Errorf("streamed output = %q, want %q", output.String(), tt.wantOutput)
+			}
+		})
+	}
+}
+
 func TestEnableStreamingPreservesOptions(t *testing.T) {
 	originalOptions := map[string]any{"continuous_usage_stats": true}
 	body := map[string]any{"stream_options": originalOptions}
-	streamBody := enableStreaming(body, true)
+	streamBody := enableStreaming(&Endpoint{}, body, true)
 	got := streamBody["stream_options"].(map[string]any)
 	if got["continuous_usage_stats"] != true || got["include_usage"] != true {
 		t.Errorf("stream_options = %#v", got)
