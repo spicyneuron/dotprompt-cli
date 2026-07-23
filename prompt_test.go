@@ -27,8 +27,8 @@ func TestParsePromptFile(t *testing.T) {
 	}{
 		{
 			name:         "frontmatter and body",
-			content:      "---\nmodel: openai/gpt-4.1\n---\nHello {{name}}",
-			wantModel:    "openai/gpt-4.1",
+			content:      "---\nmodel: provider/model\n---\nHello {{name}}",
+			wantModel:    "provider/model",
 			wantTemplate: "Hello {{name}}",
 		},
 		{
@@ -43,25 +43,25 @@ func TestParsePromptFile(t *testing.T) {
 		},
 		{
 			name:         "crlf line endings",
-			content:      "---\r\nmodel: openai/gpt-4.1\r\n---\r\nHello",
-			wantModel:    "openai/gpt-4.1",
+			content:      "---\r\nmodel: provider/model\r\n---\r\nHello",
+			wantModel:    "provider/model",
 			wantTemplate: "Hello",
 		},
 		{
 			name:         "closing delimiter at eof",
-			content:      "---\nmodel: openai/gpt-4.1\n---",
-			wantModel:    "openai/gpt-4.1",
+			content:      "---\nmodel: provider/model\n---",
+			wantModel:    "provider/model",
 			wantTemplate: "",
 		},
 		{
 			name:         "dashes inside frontmatter are not a delimiter",
-			content:      "---\nmodel: openai/gpt-4.1\nconfig:\n  temperature: 1 # ----\n---\nBody",
-			wantModel:    "openai/gpt-4.1",
+			content:      "---\nmodel: provider/model\nconfig:\n  temperature: 1 # ----\n---\nBody",
+			wantModel:    "provider/model",
 			wantTemplate: "Body",
 		},
 		{
 			name:    "unterminated frontmatter",
-			content: "---\nmodel: openai/gpt-4.1\n",
+			content: "---\nmodel: provider/model\n",
 			wantErr: "unterminated frontmatter",
 		},
 		{

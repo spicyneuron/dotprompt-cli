@@ -19,7 +19,7 @@ Flags:
   --stream         Stream response text as it is generated
   --metrics        Print request metrics as JSON to stderr
   --data <file>    JSON file with template input variables
-  --model <ref>    Override the model, as provider/model (e.g. openai/gpt-4.1)
+  --model <ref>    Override the model, as provider/model
   --config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
   --version        Print version
   -h, --help       Show this help
@@ -27,7 +27,26 @@ Flags:
 Input variables are merged in precedence order (lowest to highest):
 frontmatter input.default, --data file, stdin. Piped stdin that is a JSON
 object is merged as variables; any other piped text is available to the
-template as {{stdin}}.`
+template as {{stdin}}.
+
+Examples:
+  dotprompt-cli greet.prompt
+  echo '{"name":"Ada"}' | dotprompt-cli greet.prompt
+  cat notes.txt | dotprompt-cli summarize.prompt
+  dotprompt-cli --stream --metrics greet.prompt 2>metrics.json
+  dotprompt-cli --dry-run --model provider/model greet.prompt
+
+Example greet.prompt:
+  ---
+  model: provider/model
+  input:
+    default:
+      language: English
+  ---
+  {{role "system"}}
+  Reply in {{language}}.
+  {{role "user"}}
+  Say hello to {{name}}.`
 
 type options struct {
 	promptPath string

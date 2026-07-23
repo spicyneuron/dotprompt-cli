@@ -23,8 +23,8 @@ func TestParseArgs(t *testing.T) {
 		},
 		{
 			name: "flags before positional",
-			args: []string{"--model", "openai/gpt-4.1", "--config", "c.yaml", "p.prompt"},
-			want: options{promptPath: "p.prompt", model: "openai/gpt-4.1", configPath: "c.yaml"},
+			args: []string{"--model", "provider/model", "--config", "c.yaml", "p.prompt"},
+			want: options{promptPath: "p.prompt", model: "provider/model", configPath: "c.yaml"},
 		},
 		{name: "missing prompt file", args: []string{"--dry-run"}, wantErr: "missing prompt file"},
 		{name: "missing flag value", args: []string{"p.prompt", "--data"}, wantErr: "requires a value"},
@@ -47,6 +47,19 @@ func TestParseArgs(t *testing.T) {
 				t.Errorf("options = %+v, want %+v", *got, tt.want)
 			}
 		})
+	}
+}
+
+func TestUsageIncludesExamples(t *testing.T) {
+	for _, example := range []string{
+		`echo '{"name":"Ada"}' | dotprompt-cli greet.prompt`,
+		"dotprompt-cli --stream --metrics greet.prompt 2>metrics.json",
+		"Example greet.prompt:",
+		`{{role "system"}}`,
+	} {
+		if !strings.Contains(usage, example) {
+			t.Errorf("help is missing %q", example)
+		}
 	}
 }
 

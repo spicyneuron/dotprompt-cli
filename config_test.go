@@ -40,10 +40,10 @@ func TestResolveEndpoint(t *testing.T) {
 		},
 		{
 			name:     "user provider overrides builtin",
-			modelRef: "openai/gpt-4.1",
+			modelRef: "openai/model",
 			wantBase: "https://proxy/v1",
 			wantKey:  "override",
-			wantName: "gpt-4.1",
+			wantName: "model",
 		},
 		{
 			name:     "api key from env",
@@ -59,7 +59,7 @@ func TestResolveEndpoint(t *testing.T) {
 			wantKey:  "static",
 			wantName: "org/model-v1",
 		},
-		{name: "missing provider prefix", modelRef: "gpt-4.1", wantErr: "provider/model"},
+		{name: "missing provider prefix", modelRef: "model", wantErr: "provider/model"},
 		{name: "unknown provider", modelRef: "nope/m", wantErr: "unknown provider"},
 		{name: "provider without base_url", modelRef: "nourl/m", wantErr: "no base_url"},
 	}

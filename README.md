@@ -18,7 +18,7 @@ go install github.com/spicyneuron/dotprompt-cli@latest
 
 ```handlebars
 ---
-model: openai/<model>
+model: provider/model
 config:
   temperature: 0.3
 input:
@@ -32,7 +32,6 @@ Say hello to {{name}}.
 ```
 
 ```sh
-export OPENAI_API_KEY=sk-...
 echo '{"name": "Ada", "language": "French"}' | dotprompt-cli greet.prompt
 # Bonjour Ada.
 ```
@@ -51,7 +50,7 @@ For example:
 ```json
 {
   "request_id": "chatcmpl-abc123",
-  "model": "gpt-4.1",
+  "model": "provider/model",
   "prompt_tokens": 124,
   "cached_prompt_tokens": 20,
   "completion_tokens": 86,

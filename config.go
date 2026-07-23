@@ -76,7 +76,7 @@ type Endpoint struct {
 func (c *Config) ResolveEndpoint(modelRef string) (*Endpoint, error) {
 	provider, model, ok := strings.Cut(modelRef, "/")
 	if !ok || provider == "" || model == "" {
-		return nil, fmt.Errorf("model %q must have the form provider/model (e.g. openai/gpt-4.1)", modelRef)
+		return nil, fmt.Errorf("model %q must have the form provider/model", modelRef)
 	}
 	pc, found := c.Providers[provider]
 	if !found {
