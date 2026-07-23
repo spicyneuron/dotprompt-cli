@@ -30,23 +30,43 @@ object is merged as variables; any other piped text is available to the
 template as {{stdin}}.
 
 Examples:
-  dotprompt-cli greet.prompt
   echo '{"name":"Ada"}' | dotprompt-cli greet.prompt
+  echo '{"image":"photo.jpg"}' | dotprompt-cli vision.prompt
   cat notes.txt | dotprompt-cli summarize.prompt
   dotprompt-cli --stream --metrics greet.prompt 2>metrics.json
   dotprompt-cli --dry-run --model provider/model greet.prompt
 
-Example greet.prompt:
+Simple prompt:
   ---
   model: provider/model
+  ---
+  Say hello to {{name}}.
+
+Full prompt:
+  ---
+  model: provider/model
+  config:
+    temperature: 0.2
+    top_p: 0.9
+    max_tokens: 200
   input:
     default:
-      language: English
+      question: Describe this image.
+    schema:
+      image: string, local path or URL
+      question?: string, question about the image
+  output:
+    schema:
+      description: string, concise description of the image
+      objects(array, visible objects):
+        label: string, object name
+        location: string, position in the image
+      visible_text?(array, text found in the image): string
   ---
   {{role "system"}}
-  Reply in {{language}}.
+  Analyze the image and return structured JSON.
   {{role "user"}}
-  Say hello to {{name}}.`
+  {{question}} {{media url=image}}`
 
 type options struct {
 	promptPath string

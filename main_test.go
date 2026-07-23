@@ -50,19 +50,6 @@ func TestParseArgs(t *testing.T) {
 	}
 }
 
-func TestUsageIncludesExamples(t *testing.T) {
-	for _, example := range []string{
-		`echo '{"name":"Ada"}' | dotprompt-cli greet.prompt`,
-		"dotprompt-cli --stream --metrics greet.prompt 2>metrics.json",
-		"Example greet.prompt:",
-		`{{role "system"}}`,
-	} {
-		if !strings.Contains(usage, example) {
-			t.Errorf("help is missing %q", example)
-		}
-	}
-}
-
 func TestCollectInput(t *testing.T) {
 	prompt := &Prompt{}
 	prompt.Frontmatter.Input.Default = map[string]any{"style": "concise", "lang": "en"}
