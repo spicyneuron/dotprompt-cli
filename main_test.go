@@ -18,8 +18,8 @@ func TestParseArgs(t *testing.T) {
 	}{
 		{
 			name: "flags after positional",
-			args: []string{"p.prompt", "--dry-run", "--data", "d.json"},
-			want: options{promptPath: "p.prompt", dryRun: true, dataPath: "d.json"},
+			args: []string{"p.prompt", "--dry-run", "--stream", "--metrics", "--data", "d.json"},
+			want: options{promptPath: "p.prompt", dryRun: true, stream: true, metrics: true, dataPath: "d.json"},
 		},
 		{
 			name: "flags before positional",

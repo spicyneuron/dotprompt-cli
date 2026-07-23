@@ -39,6 +39,42 @@ echo '{"name": "Ada", "language": "French"}' | dotprompt-cli greet.prompt
 
 Add `--dry-run` to print the resolved request (messages, model, config) as JSON without calling a model.
 
+Add `--stream` to print response text as it is generated. Add `--metrics` to
+write request metadata as one JSON object to stderr while keeping stdout clean:
+
+```sh
+dotprompt-cli --stream --metrics greet.prompt >answer.txt 2>metrics.json
+```
+
+For example:
+
+```json
+{
+  "request_id": "chatcmpl-abc123",
+  "model": "gpt-4.1",
+  "prompt_tokens": 124,
+  "cached_prompt_tokens": 20,
+  "completion_tokens": 86,
+  "reasoning_tokens": 32,
+  "total_tokens": 210,
+  "ttft_ms": 241.397,
+  "total_time_ms": 1842.125,
+  "tokens_per_second": 46.685,
+  "cost_usd": 0.00123
+}
+```
+
+`total_time_ms` measures the complete HTTP request locally and is always
+present. `tokens_per_second` is completion tokens divided by that end-to-end
+time. `ttft_ms` measures the first non-empty content delta and is therefore
+only available with `--stream`. `prompt_tokens` is the full logical prompt;
+`cached_prompt_tokens` is a subset and is not added again. Likewise,
+`reasoning_tokens` is a subset of `completion_tokens`, so `total_tokens` is
+always `prompt_tokens + completion_tokens`. `cost_usd` is reported by the
+provider rather than estimated locally. Unavailable numeric metrics are
+`null`; request IDs and model names are omitted when absent. With both flags
+set, streaming requests ask compatible servers to include final usage data.
+
 ## Input
 
 Template variables are merged in precedence order (lowest to highest):
@@ -74,6 +110,8 @@ Anthropic is reached through its [OpenAI-compatible endpoint](https://docs.anthr
 
 ```txt
 --dry-run        Print the resolved model request without calling a model
+--stream         Stream response text as it is generated
+--metrics        Print request metrics as JSON to stderr
 --data <file>    JSON file with template input variables
 --model <ref>    Override the model, as provider/model
 --config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
@@ -92,7 +130,7 @@ Supported:
 - `{{json value}}` helper
 - `{{media url=...}}` image parts (see below)
 
-Not supported: tool calling, streaming, prompt variants, partials, named schema references, and prompt registries.
+Not supported: tool calling, prompt variants, partials, named schema references, and prompt registries.
 
 Deviations from the spec:
 

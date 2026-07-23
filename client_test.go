@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -224,7 +225,21 @@ func TestExecute(t *testing.T) {
 		gotPath = r.URL.Path
 		json.NewDecoder(r.Body).Decode(&gotBody)
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"pong"}}]}`))
+		// The inconsistent reported total proves that metrics normalize it
+		// from prompt plus completion tokens.
+		w.Write([]byte(`{
+			"id":"chatcmpl-test",
+			"model":"utility",
+			"choices":[{"message":{"role":"assistant","content":"pong"}}],
+			"usage":{
+				"prompt_tokens":2,
+				"completion_tokens":1,
+				"total_tokens":99,
+				"prompt_tokens_details":{"cached_tokens":0},
+				"completion_tokens_details":{"reasoning_tokens":0},
+				"cost":0.001
+			}
+		}`))
 	}))
 	defer server.Close()
 
@@ -240,12 +255,12 @@ func TestExecute(t *testing.T) {
 	}
 	body := map[string]any{"model": "utility", "messages": []any{map[string]any{"role": "user", "content": "ping"}}}
 
-	text, err := Execute(context.Background(), ep, body)
+	result, err := Execute(context.Background(), ep, body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text != "pong" {
-		t.Errorf("text = %q", text)
+	if result.Text != "pong" {
+		t.Errorf("text = %q", result.Text)
 	}
 	if gotPath != "/v1/chat/completions" {
 		t.Errorf("path = %q", gotPath)
@@ -258,6 +273,111 @@ func TestExecute(t *testing.T) {
 	}
 	if gotBody["model"] != "utility" {
 		t.Errorf("body model = %v", gotBody["model"])
+	}
+	metrics := result.Metrics
+	if metrics.RequestID != "chatcmpl-test" || metrics.Model != "utility" {
+		t.Errorf("response identifiers = %q, %q", metrics.RequestID, metrics.Model)
+	}
+	if metrics.PromptTokens == nil || *metrics.PromptTokens != 2 ||
+		metrics.CompletionTokens == nil || *metrics.CompletionTokens != 1 ||
+		metrics.TotalTokens == nil || *metrics.TotalTokens != 3 {
+		t.Errorf("token metrics = %+v", metrics)
+	}
+	if metrics.ReasoningTokens == nil || *metrics.ReasoningTokens != 0 {
+		t.Errorf("reasoning tokens = %v, want supported zero", metrics.ReasoningTokens)
+	}
+	if metrics.CachedPromptTokens == nil || *metrics.CachedPromptTokens != 0 {
+		t.Errorf("cached prompt tokens = %v, want supported zero", metrics.CachedPromptTokens)
+	}
+	if metrics.CostUSD == nil || *metrics.CostUSD != 0.001 {
+		t.Errorf("cost = %v", metrics.CostUSD)
+	}
+	if metrics.TotalMilliseconds < 0 || metrics.TokensPerSecond == nil {
+		t.Errorf("timing metrics = %+v", metrics)
+	}
+}
+
+func TestExecuteStream(t *testing.T) {
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"id\":\"chatcmpl-stream\",\"model\":\"utility\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n")
+		io.WriteString(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6,\"prompt_tokens_details\":{\"cached_tokens\":2},\"completion_tokens_details\":{\"reasoning_tokens\":1},\"cost\":0}}\n\n")
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	ep := &Endpoint{Provider: "test", ProviderConfig: ProviderConfig{BaseURL: server.URL}}
+	var output strings.Builder
+	result, err := ExecuteStream(context.Background(), ep, map[string]any{"model": "utility"}, &output, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Text != "hello" || output.String() != "hello" {
+		t.Errorf("result text = %q, streamed output = %q", result.Text, output.String())
+	}
+	if gotBody["stream"] != true {
+		t.Errorf("stream = %v", gotBody["stream"])
+	}
+	streamOptions, _ := gotBody["stream_options"].(map[string]any)
+	if streamOptions["include_usage"] != true {
+		t.Errorf("stream_options = %#v", streamOptions)
+	}
+	metrics := result.Metrics
+	if metrics.RequestID != "chatcmpl-stream" || metrics.Model != "utility" {
+		t.Errorf("response identifiers = %q, %q", metrics.RequestID, metrics.Model)
+	}
+	if metrics.TTFTMilliseconds == nil || *metrics.TTFTMilliseconds > metrics.TotalMilliseconds {
+		t.Errorf("timing metrics = %+v", metrics)
+	}
+	if metrics.ReasoningTokens == nil || *metrics.ReasoningTokens != 1 ||
+		metrics.TotalTokens == nil || *metrics.TotalTokens != 6 {
+		t.Errorf("token metrics = %+v", metrics)
+	}
+	if metrics.CachedPromptTokens == nil || *metrics.CachedPromptTokens != 2 ||
+		metrics.CostUSD == nil || *metrics.CostUSD != 0 {
+		t.Errorf("cache/cost metrics = %+v", metrics)
+	}
+}
+
+func TestEnableStreamingPreservesOptions(t *testing.T) {
+	originalOptions := map[string]any{"continuous_usage_stats": true}
+	body := map[string]any{"stream_options": originalOptions}
+	streamBody := enableStreaming(body, true)
+	got := streamBody["stream_options"].(map[string]any)
+	if got["continuous_usage_stats"] != true || got["include_usage"] != true {
+		t.Errorf("stream_options = %#v", got)
+	}
+	if _, changed := originalOptions["include_usage"]; changed {
+		t.Error("enableStreaming mutated the original request")
+	}
+}
+
+func TestMetricsNullUnsupportedFields(t *testing.T) {
+	metrics := executionMetrics("", "", nil, 10, nil)
+	raw, err := json.Marshal(metrics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{
+		"prompt_tokens", "cached_prompt_tokens", "completion_tokens",
+		"reasoning_tokens", "total_tokens", "ttft_ms", "tokens_per_second", "cost_usd",
+	} {
+		if value, exists := got[field]; !exists || value != nil {
+			t.Errorf("unsupported field %q = %#v, want null in %s", field, value, raw)
+		}
+	}
+	if _, exists := got["total_time_ms"]; !exists {
+		t.Errorf("local total time missing from %s", raw)
 	}
 }
 

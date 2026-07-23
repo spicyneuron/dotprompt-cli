@@ -16,6 +16,8 @@ Run a local Dotprompt file against a configured model backend.
 
 Flags:
   --dry-run        Print the resolved model request without calling a model
+  --stream         Stream response text as it is generated
+  --metrics        Print request metrics as JSON to stderr
   --data <file>    JSON file with template input variables
   --model <ref>    Override the model, as provider/model (e.g. openai/gpt-4.1)
   --config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
@@ -33,6 +35,8 @@ type options struct {
 	configPath string
 	model      string
 	dryRun     bool
+	stream     bool
+	metrics    bool
 }
 
 func parseArgs(args []string) (*options, error) {
@@ -49,6 +53,10 @@ func parseArgs(args []string) (*options, error) {
 		switch arg {
 		case "--dry-run":
 			opts.dryRun = true
+		case "--stream":
+			opts.stream = true
+		case "--metrics":
+			opts.metrics = true
 		case "--data":
 			opts.dataPath, err = needValue(i, arg)
 			i++
@@ -183,6 +191,9 @@ func run() error {
 	}
 
 	if opts.dryRun {
+		if opts.stream {
+			req = enableStreaming(req, opts.metrics)
+		}
 		// Truncate embedded media (image urls, file data, audio data) so
 		// the preview stays readable. Text parts keep their value at the
 		// part's top level and are left alone.
@@ -217,15 +228,30 @@ func run() error {
 		return nil
 	}
 
-	text, err := Execute(context.Background(), endpoint, req)
+	var result ExecutionResult
+	if opts.stream {
+		result, err = ExecuteStream(context.Background(), endpoint, req, os.Stdout, opts.metrics)
+		if err == nil {
+			fmt.Println()
+		}
+	} else {
+		result, err = Execute(context.Background(), endpoint, req)
+		if err == nil {
+			fmt.Println(result.Text)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	fmt.Println(text)
+	if opts.metrics {
+		if err := json.NewEncoder(os.Stderr).Encode(result.Metrics); err != nil {
+			return err
+		}
+	}
 
 	if schema := prompt.Frontmatter.Output.Schema; schema != nil {
 		var parsed any
-		if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+		if err := json.Unmarshal([]byte(result.Text), &parsed); err != nil {
 			return fmt.Errorf("output is not valid JSON: %w", err)
 		}
 		if err := ValidateSchema(schema, parsed, "output"); err != nil {
