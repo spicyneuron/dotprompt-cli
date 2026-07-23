@@ -30,7 +30,7 @@ go install github.com/spicyneuron/dotprompt-cli@latest
 
 **1. Configure a provider**
 
-Set an API key for OpenAI or Anthropic, or [configure another provider](#providers):
+Set an API key for OpenAI or Anthropic, or [configure another provider](#global-config):
 
 ```sh
 export OPENAI_API_KEY=your-api-key
@@ -66,35 +66,25 @@ echo '{"name": "Ada", "language": "French"}' | dotprompt-cli greet.prompt
 # Bonjour Ada.
 ```
 
-## Flags
+## Configuration
 
-```txt
---dry-run        Print the resolved model request without calling a model
---stream         Stream response text as it is generated
---metrics        Print request metrics as JSON to stderr
---data <file>    JSON file with template input variables
---model <ref>    Override the model, as provider/model
---config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
---version        Print version
-```
+Settings come from three places:
 
-## Input
+| Location | Scope | What it controls |
+| --- | --- | --- |
+| `config.yaml` and environment | User or machine | Provider connections, credentials, and the default model |
+| `.prompt` file | Reusable prompt | Model, provider request settings, input defaults and schemas, and the rendered messages |
+| Command line | One run | Model override, template input, streaming, metrics, and the dry-run preview |
 
-Template variables are merged in precedence order (lowest to highest):
+`config.yaml` and the `config:` block inside a prompt are separate: the file configures how the CLI reaches providers, while the prompt block is copied into the provider request.
 
-1. `input.default` in the prompt frontmatter
-2. `--data file.json`
-3. stdin
+Model selection uses `--model`, then the prompt's `model`, then `default_model` from `config.yaml`. Template input uses stdin, then `--data`, then the prompt's `input.default`, from highest to lowest precedence.
 
-Piped stdin that is a JSON object is merged as variables. Any other piped text is available to the template as `{{stdin}}`:
+## Global config
 
-```sh
-cat notes.txt | dotprompt-cli summarize.prompt
-```
+The default path is `~/.config/dotprompt-cli/config.yaml`; select another file with `--config`.
 
-## Providers
-
-The `model` field is `provider/model`. `openai` and `anthropic` are built in and need only `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. Other providers are defined in `~/.config/dotprompt-cli/config.yaml`:
+Models use `provider/model` references. `openai` and `anthropic` are built in and need only `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. Other providers are defined in the config file:
 
 ```yaml
 default_model: local/<model>
@@ -108,23 +98,31 @@ providers:
     insecure_skip_verify: true  # optional; allow self-signed certs (TLS otherwise verified)
 ```
 
-The built-in `openai` provider uses `POST /v1/responses`. The built-in `anthropic` provider and custom providers default to `POST /v1/chat/completions`; Anthropic is reached through its [OpenAI-compatible endpoint](https://docs.anthropic.com/en/api/openai-sdk). Set `api: responses` on a custom provider to use a Responses-compatible proxy. An `openai` provider override keeps the Responses default unless `api` is set explicitly.
+The built-in `openai` provider uses `POST /v1/responses`. The built-in `anthropic` provider and custom providers default to `POST /v1/chat/completions`; Anthropic is reached through its [OpenAI-compatible endpoint](https://docs.anthropic.com/en/api/openai-sdk). An `openai` provider override keeps the Responses default unless `api` is set explicitly.
 
-## Config passthrough
+## Prompt files
 
-Every `config` field is copied into the request body verbatim. Use the names expected by the configured API or provider; the CLI does not translate sampler names:
+A prompt file combines YAML frontmatter with a Handlebars template. Frontmatter controls the model request and template data contract; the template produces the messages sent to the model.
+
+### Model and provider request config
 
 ```yaml
-# OpenAI Responses API
+# Pin a model
+model: provider/model
+
+# `config` fields are copied directly into the request body, so use the names
+# expected by the configured provider. This example uses Responses, Chat
+# Completions uses `max_tokens`, and a Google GenAI-compatible proxy may need
+# `topP` and `maxOutputTokens`.
 config:
   temperature: 0.7
   top_p: 0.9
   max_output_tokens: 500
 ```
 
-For example, Chat Completions uses `max_tokens`, while a Google GenAI-compatible proxy may expect Dotprompt-style names such as `topP`, `topK`, `maxOutputTokens`, and `stopSequences`. Request fields generated from `output` take precedence over colliding `config` fields.
+The CLI rejects `config.model`, `config.messages`, `config.input`, and `config.stream` because it manages those fields. When `output.format` or `output.schema` is set, it also rejects `config.response_format` for Chat Completions and `config.text.format` for Responses because `output` controls structured-output formatting.
 
-## Schemas
+### Input and output schemas
 
 `input.schema` validates merged input variables before rendering; a mismatch fails with a non-zero exit. `output.schema` implies JSON output and is sent as the protocol's JSON Schema response format. Whether and how strictly it constrains generation depends on the server. The response is also validated locally after the fact (printed either way; validation failure sets a non-zero exit).
 
@@ -141,7 +139,7 @@ output:
 
 As in upstream Dotprompt, a schema whose top level contains `type` or `properties` is treated as raw JSON Schema instead — useful for constraints picoschema can't express (`minLength`, `pattern`, numeric ranges, ...).
 
-## Images and attachments
+### Images and attachments
 
 `{{media url=...}}` inserts a file into the surrounding message:
 
@@ -156,7 +154,35 @@ echo '{"photo": "vacation.jpg"}' | dotprompt-cli describe.prompt
 
 Local file paths (relative to the working directory, `~/` expands to your home directory) are embedded as base64 and shaped by MIME type: images as `image_url` parts, audio as `input_audio`, and everything else (e.g. PDFs) as `file` attachments. `http(s)://` URLs are passed through as `image_url` for the server to fetch. Whether a given type actually works depends on the server and model — vision-only backends will reject audio and file parts. `--dry-run` truncates embedded base64 payloads for readability while preserving text and remote URLs.
 
-## Metrics
+## Command line
+
+### Flags
+
+```txt
+--dry-run        Print the resolved model request without calling a model
+--stream         Stream response text as it is generated
+--metrics        Print request metrics as JSON to stderr
+--data <file>    JSON file with template input variables
+--model <ref>    Override the model, as provider/model
+--config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
+--version        Print version
+```
+
+### Runtime input
+
+Template variables are merged in precedence order (lowest to highest):
+
+1. `input.default` in the prompt frontmatter
+2. `--data file.json`
+3. stdin
+
+Piped stdin that is a JSON object is merged as variables. Any other piped text is available to the template as `{{stdin}}`:
+
+```sh
+cat notes.txt | dotprompt-cli summarize.prompt
+```
+
+### Streaming and metrics
 
 Add `--metrics` to write request metadata as one JSON object to stderr while keeping stdout clean. Combine it with `--stream` to print response text as it is generated and report `ttft_ms`:
 

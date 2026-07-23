@@ -43,14 +43,31 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 	} else {
 		body["messages"] = wireMessages
 	}
-	for key, value := range p.Frontmatter.Config {
-		body[key] = value
-	}
-
 	format := p.Frontmatter.Output.Format
+	outputConfigured := format != "" || p.Frontmatter.Output.Schema != nil
 	if format == "" && p.Frontmatter.Output.Schema != nil {
 		format = "json"
 	}
+	for key, value := range p.Frontmatter.Config {
+		switch key {
+		case "model", "messages", "input", "stream":
+			return nil, fmt.Errorf("config field %q is managed by dotprompt-cli", key)
+		}
+		if outputConfigured {
+			if api == apiChatCompletions && key == "response_format" {
+				return nil, fmt.Errorf(`config field "response_format" conflicts with output`)
+			}
+			if api == apiResponses && key == "text" {
+				if text, ok := value.(map[string]any); ok {
+					if _, exists := text["format"]; exists {
+						return nil, fmt.Errorf(`config field "text.format" conflicts with output`)
+					}
+				}
+			}
+		}
+		body[key] = value
+	}
+
 	switch format {
 	case "", "text":
 	case "json":
@@ -62,7 +79,19 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 					"type": "json_schema", "name": "output", "schema": schema,
 				}
 			}
-			body["text"] = map[string]any{"format": responseFormat}
+			text := map[string]any{}
+			if configured, exists := body["text"]; exists {
+				configuredText, ok := configured.(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf(`config field "text" must be an object when output format is json`)
+				}
+				text = make(map[string]any, len(configuredText)+1)
+				for key, value := range configuredText {
+					text[key] = value
+				}
+			}
+			text["format"] = responseFormat
+			body["text"] = text
 		} else if schema != nil {
 			body["response_format"] = map[string]any{
 				"type":        "json_schema",
@@ -78,7 +107,7 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 }
 
 // messageContent returns the wire content for one message: a plain string,
-// or a text/image parts array when the message contains {{media}} markers.
+// or a content-parts array when the message contains {{media}} markers.
 func messageContent(content, api string) (any, error) {
 	locs := mediaMarkerRe.FindAllStringSubmatchIndex(content, -1)
 	if locs == nil {

@@ -61,6 +61,19 @@ func TestBuildRequestTemperatureZero(t *testing.T) {
 	}
 }
 
+func TestBuildRequestRejectsManagedConfigFields(t *testing.T) {
+	for _, field := range []string{"model", "messages", "input", "stream"} {
+		t.Run(field, func(t *testing.T) {
+			p := &Prompt{}
+			p.Frontmatter.Config = map[string]any{field: true}
+			_, err := BuildRequest(p, &Endpoint{Model: "m"}, nil)
+			if err == nil || !strings.Contains(err.Error(), `config field "`+field+`"`) {
+				t.Fatalf("got err %v", err)
+			}
+		})
+	}
+}
+
 func TestBuildRequestOutputSchema(t *testing.T) {
 	schema := map[string]any{"type": "object"}
 	p := &Prompt{}
@@ -77,6 +90,90 @@ func TestBuildRequestOutputSchema(t *testing.T) {
 	if !reflect.DeepEqual(body["response_format"], want) {
 		t.Errorf("response_format = %#v, want %#v", body["response_format"], want)
 	}
+}
+
+func TestBuildRequestOutputConfig(t *testing.T) {
+	schema := map[string]any{"type": "object"}
+
+	t.Run("rejects native format collisions", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			api    string
+			config map[string]any
+			field  string
+		}{
+			{
+				name:   "chat completions",
+				config: map[string]any{"response_format": map[string]any{"type": "json_object"}},
+				field:  "response_format",
+			},
+			{
+				name:   "responses",
+				api:    apiResponses,
+				config: map[string]any{"text": map[string]any{"format": map[string]any{"type": "json_object"}}},
+				field:  "text.format",
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				p := &Prompt{}
+				p.Frontmatter.Config = tt.config
+				p.Frontmatter.Output.Schema = schema
+				ep := &Endpoint{Model: "m", ProviderConfig: ProviderConfig{API: tt.api}}
+				_, err := BuildRequest(p, ep, nil)
+				if err == nil || !strings.Contains(err.Error(), `config field "`+tt.field+`" conflicts with output`) {
+					t.Fatalf("got err %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("merges responses text options", func(t *testing.T) {
+		configuredText := map[string]any{"verbosity": "low"}
+		p := &Prompt{}
+		p.Frontmatter.Config = map[string]any{"text": configuredText}
+		p.Frontmatter.Output.Schema = schema
+		ep := &Endpoint{Model: "m", ProviderConfig: ProviderConfig{API: apiResponses}}
+		body, err := BuildRequest(p, ep, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, ok := body["text"].(map[string]any)
+		if !ok {
+			t.Fatalf("text = %#v", body["text"])
+		}
+		if text["verbosity"] != "low" || text["format"] == nil {
+			t.Errorf("text = %#v", text)
+		}
+		if _, mutated := configuredText["format"]; mutated {
+			t.Error("BuildRequest mutated frontmatter config")
+		}
+	})
+
+	t.Run("allows native formats without output", func(t *testing.T) {
+		p := &Prompt{}
+		responseFormat := map[string]any{"type": "json_object"}
+		p.Frontmatter.Config = map[string]any{"response_format": responseFormat}
+		body, err := BuildRequest(p, &Endpoint{Model: "m"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(body["response_format"], responseFormat) {
+			t.Errorf("response_format = %#v", body["response_format"])
+		}
+
+		p = &Prompt{}
+		text := map[string]any{"format": map[string]any{"type": "json_object"}}
+		p.Frontmatter.Config = map[string]any{"text": text}
+		ep := &Endpoint{Model: "m", ProviderConfig: ProviderConfig{API: apiResponses}}
+		body, err = BuildRequest(p, ep, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(body["text"], text) {
+			t.Errorf("text = %#v", body["text"])
+		}
+	})
 }
 
 func TestBuildResponsesRequest(t *testing.T) {
