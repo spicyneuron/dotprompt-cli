@@ -48,7 +48,6 @@ Full prompt:
   config:
     temperature: 0.2
     top_p: 0.9
-    maxOutputTokens: 200
   input:
     default:
       question: Describe this image.
@@ -233,27 +232,37 @@ func run() error {
 		if opts.stream {
 			req = enableStreaming(endpoint, req, opts.metrics)
 		}
-		// Truncate embedded media (image urls, file data, audio data) so
-		// the preview stays readable. Text parts keep their value at the
-		// part's top level and are left alone.
+		truncate := func(payload map[string]any) {
+			for key, raw := range payload {
+				value, ok := raw.(string)
+				if !ok || len(value) <= 120 {
+					continue
+				}
+				encoded := key == "data" || key == "file_data"
+				dataURL := (key == "url" || key == "image_url") && strings.HasPrefix(value, "data:")
+				if encoded || dataURL {
+					payload[key] = fmt.Sprintf("%s... (%d bytes)", value[:80], len(value))
+				}
+			}
+		}
 		for _, field := range []string{"messages", "input"} {
 			msgs, _ := req[field].([]any)
-			for _, m := range msgs {
-				parts, _ := m.(map[string]any)["content"].([]any)
-				for _, part := range parts {
-					for key, inner := range part.(map[string]any) {
-						if value, ok := inner.(string); ok && len(value) > 120 {
-							part.(map[string]any)[key] = fmt.Sprintf("%s... (%d bytes)", value[:80], len(value))
-							continue
-						}
-						payload, ok := inner.(map[string]any)
-						if !ok {
-							continue
-						}
-						for k, v := range payload {
-							if s, ok := v.(string); ok && len(s) > 120 {
-								payload[k] = fmt.Sprintf("%s... (%d bytes)", s[:80], len(s))
-							}
+			for _, messageValue := range msgs {
+				message, ok := messageValue.(map[string]any)
+				if !ok {
+					continue
+				}
+				parts, _ := message["content"].([]any)
+				for _, partValue := range parts {
+					part, ok := partValue.(map[string]any)
+					if !ok {
+						continue
+					}
+					truncate(part)
+					for _, value := range part {
+						payload, ok := value.(map[string]any)
+						if ok {
+							truncate(payload)
 						}
 					}
 				}

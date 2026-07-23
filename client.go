@@ -17,22 +17,6 @@ import (
 	"time"
 )
 
-// chatConfigFieldNames maps Dotprompt config fields to Chat Completions names.
-var chatConfigFieldNames = map[string]string{
-	"topP":            "top_p",
-	"topK":            "top_k",
-	"maxOutputTokens": "max_tokens",
-	"stopSequences":   "stop",
-}
-
-var responsesConfigFieldNames = map[string]string{
-	"topP":            "top_p",
-	"topK":            "top_k",
-	"maxOutputTokens": "max_output_tokens",
-	"max_tokens":      "max_output_tokens",
-	"stopSequences":   "stop",
-}
-
 func (ep *Endpoint) api() string {
 	if ep.API == apiResponses {
 		return apiResponses
@@ -41,8 +25,6 @@ func (ep *Endpoint) api() string {
 }
 
 // BuildRequest assembles a request for the endpoint's configured API.
-// Dotprompt config fields are translated to wire names; all other fields
-// pass through verbatim.
 func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, error) {
 	api := ep.api()
 	wireMessages := make([]any, len(messages))
@@ -61,14 +43,7 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 	} else {
 		body["messages"] = wireMessages
 	}
-	configFields := chatConfigFieldNames
-	if api == apiResponses {
-		configFields = responsesConfigFieldNames
-	}
 	for key, value := range p.Frontmatter.Config {
-		if wire, ok := configFields[key]; ok {
-			key = wire
-		}
 		body[key] = value
 	}
 

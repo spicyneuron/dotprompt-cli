@@ -35,10 +35,10 @@ func TestBuildRequest(t *testing.T) {
 		"model":           "utility",
 		"messages":        []any{map[string]any{"role": "user", "content": "hi"}},
 		"temperature":     0.5,
-		"top_p":           0.9,
-		"top_k":           40,
-		"max_tokens":      100,
-		"stop":            []any{"END"},
+		"topP":            0.9,
+		"topK":            40,
+		"maxOutputTokens": 100,
+		"stopSequences":   []any{"END"},
 		"min_p":           0.05,
 		"seed":            42,
 		"response_format": map[string]any{"type": "json_object"},
@@ -83,9 +83,9 @@ func TestBuildResponsesRequest(t *testing.T) {
 	schema := map[string]any{"type": "object"}
 	p := &Prompt{}
 	p.Frontmatter.Config = map[string]any{
-		"temperature":     0.2,
-		"topP":            0.8,
-		"maxOutputTokens": 250,
+		"temperature":       0.2,
+		"top_p":             0.8,
+		"max_output_tokens": 250,
 	}
 	p.Frontmatter.Output.Schema = schema
 	ep := &Endpoint{Model: "gpt-5", ProviderConfig: ProviderConfig{API: apiResponses}}

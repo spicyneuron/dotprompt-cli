@@ -14,10 +14,9 @@ This implements a practical subset of the Dotprompt spec ([frontmatter](https://
 - `{{json value}}` helper
 - `{{media url=...}}` media parts
 
-Not supported: tool calling, prompt variants, partials, named schema references, and prompt registries.
-
 Deviations from the spec:
 
+- Not supported: tool calling, prompt variants, partials, named schema references, and prompt registries.
 - `model` must be `provider/model` and routes via the config file rather than a Genkit plugin registry.
 - Raw (non-JSON) stdin is exposed as `{{stdin}}` — a CLI convenience, not part of Dotprompt.
 
@@ -113,20 +112,21 @@ The built-in `openai` provider uses `POST /v1/responses`. The built-in `anthropi
 
 ## Config passthrough
 
-The Dotprompt names `topP`, `topK`, `maxOutputTokens`, and `stopSequences` are translated to protocol-specific wire names. In particular, `maxOutputTokens` becomes `max_output_tokens` for the Responses API and `max_tokens` for Chat Completions. Every other `config` field is sent to the provider verbatim, so provider-specific samplers just work:
+Every `config` field is copied into the request body verbatim. Use the names expected by the configured API or provider; the CLI does not translate sampler names:
 
 ```yaml
+# OpenAI Responses API
 config:
   temperature: 0.7
-  min_p: 0.05      # sent as-is
-  seed: 42         # sent as-is
+  top_p: 0.9
+  max_output_tokens: 500
 ```
 
-Use `--dry-run` to see the exact request body.
+For example, Chat Completions uses `max_tokens`, while a Google GenAI-compatible proxy may expect Dotprompt-style names such as `topP`, `topK`, `maxOutputTokens`, and `stopSequences`. Request fields generated from `output` take precedence over colliding `config` fields.
 
 ## Schemas
 
-`input.schema` validates merged input variables before rendering; a mismatch fails with a non-zero exit. `output.schema` implies JSON output and is sent as the protocol's JSON Schema response format so capable servers enforce it during generation. The response is validated locally after the fact (printed either way; validation failure sets a non-zero exit).
+`input.schema` validates merged input variables before rendering; a mismatch fails with a non-zero exit. `output.schema` implies JSON output and is sent as the protocol's JSON Schema response format. Whether and how strictly it constrains generation depends on the server. The response is also validated locally after the fact (printed either way; validation failure sets a non-zero exit).
 
 Schemas are written in [Picoschema](https://google.github.io/dotprompt/reference/picoschema/), Dotprompt's compact schema notation:
 
@@ -154,7 +154,7 @@ What is in this image? {{media url=photo}}
 echo '{"photo": "vacation.jpg"}' | dotprompt-cli describe.prompt
 ```
 
-Local file paths (relative to the working directory, `~/` expands to your home directory) are embedded as base64 and shaped by MIME type: images as `image_url` parts, audio as `input_audio`, and everything else (e.g. PDFs) as `file` attachments. `http(s)://` URLs are passed through as `image_url` for the server to fetch. Whether a given type actually works depends on the server and model — vision-only backends will reject audio and file parts. `--dry-run` truncates embedded data for readability.
+Local file paths (relative to the working directory, `~/` expands to your home directory) are embedded as base64 and shaped by MIME type: images as `image_url` parts, audio as `input_audio`, and everything else (e.g. PDFs) as `file` attachments. `http(s)://` URLs are passed through as `image_url` for the server to fetch. Whether a given type actually works depends on the server and model — vision-only backends will reject audio and file parts. `--dry-run` truncates embedded base64 payloads for readability while preserving text and remote URLs.
 
 ## Metrics
 
@@ -182,8 +182,4 @@ For example:
 }
 ```
 
-- `total_time_ms` measures the complete HTTP request locally and is always present. `tokens_per_second` is completion tokens divided by that end-to-end time.
-- `ttft_ms` measures the first non-empty content delta and is therefore available only with `--stream`.
-- `prompt_tokens` is the full logical prompt; `cached_prompt_tokens` is a subset and is not added again. Likewise, `reasoning_tokens` is a subset of `completion_tokens`, so `total_tokens` is always `prompt_tokens + completion_tokens`.
-- `cost_usd` is reported by the provider rather than estimated locally. Unavailable numeric metrics are `null`; request IDs and model names are omitted when absent.
-- With both flags set, Chat Completions requests ask compatible servers to include final usage; Responses streams read usage from the terminal response event.
+`cached_prompt_tokens` and `reasoning_tokens` are subsets of their parent totals. `tokens_per_second` is completion tokens divided by total request time, and `cost_usd` is provider-reported; provider-dependent values may be `null`.
