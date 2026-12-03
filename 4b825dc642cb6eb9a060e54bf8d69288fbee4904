@@ -1,0 +1,7 @@
+---
+status: new
+---
+
+Replay reasoning context on endpoints that expect it
+
+Preserve and send back provider-returned reasoning or continuation content on follow-up turns when the selected endpoint needs or expects it. Keep {{history}} responsible for transcript placement and put wire handling in the provider client unless a concrete need for prompt changes emerges. Design for multiple endpoint contracts and user control, without selecting a provider-specific public mode in advance. Verify ordering and compatibility, avoid printing reasoning payloads, and cover replay with offline tests.
