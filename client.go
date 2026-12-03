@@ -29,9 +29,13 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 	api := ep.api()
 	wireMessages := make([]any, len(messages))
 	for i, m := range messages {
-		content, err := messageContent(m.Content, api)
-		if err != nil {
-			return nil, err
+		var content any = m.Content
+		if !m.literal {
+			var err error
+			content, err = messageContent(m.Content, api)
+			if err != nil {
+				return nil, err
+			}
 		}
 		wireMessages[i] = map[string]any{"role": m.Role, "content": content}
 	}

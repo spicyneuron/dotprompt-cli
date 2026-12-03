@@ -11,6 +11,7 @@ This implements a practical subset of the Dotprompt spec ([frontmatter](https://
 - YAML frontmatter: `model`, `config`, `input.default`, `input.schema`, `output.format` (`text` or `json`), `output.schema`
 - Handlebars templates with common control flow (`#if`, `#each`, ...)
 - `{{role "system"}}` / `{{role "user"}}` / `{{role "model"}}` message markers
+- `{{history}}` to insert prior messages in a multi-file chat
 - `{{json value}}` helper
 - `{{media url=...}}` media parts
 
@@ -19,6 +20,7 @@ Deviations from the spec:
 - Not supported: tool calling, prompt variants, partials, named schema references, and prompt registries.
 - `model` must be `provider/model` and routes via the config file rather than a Genkit plugin registry.
 - Raw (non-JSON) stdin is exposed as `{{stdin}}` — a CLI convenience, not part of Dotprompt.
+- The CLI requires an explicit `{{history}}` in each follow-up prompt instead of automatically placing history.
 
 ## Install
 
@@ -65,6 +67,28 @@ Replace `provider/model` with the provider and model you configured, such as `op
 echo '{"name": "Ada", "language": "French"}' | dotprompt-cli greet.prompt
 # Bonjour Ada.
 ```
+
+## Multi-turn chat
+
+```sh
+dotprompt-cli first.prompt follow-up.prompt < input.txt
+```
+
+The first file can set the system instruction and use piped input. Each subsequent
+file places the conversation so far with `{{history}}` and adds the next message:
+
+```handlebars
+{{history}}
+{{role "user"}}
+Make Sunday cheaper.
+```
+
+Each file produces one model request. The transcript stays in memory for the run
+and includes visible assistant replies, not provider reasoning state. Stdin is
+only read for the first file, while `--data` applies to every file. Only the
+final reply goes to stdout. `--stream` streams the final reply, and `--metrics`
+prints one metrics record per request. A failed turn stops the run.
+`--dry-run` is limited to one file because follow-ups depend on live replies.
 
 ## Configuration
 

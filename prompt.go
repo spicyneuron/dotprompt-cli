@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -38,6 +39,7 @@ type Prompt struct {
 type Message struct {
 	Role    string
 	Content string
+	literal bool
 }
 
 var (
@@ -98,11 +100,44 @@ func ParsePromptFile(path string) (*Prompt, error) {
 // into role-tagged messages. Text before the first {{role ...}} marker is a
 // user message; without any markers the whole output is one user message.
 func (p *Prompt) Render(data map[string]any) ([]Message, error) {
-	rendered, err := raymond.Render(p.Template, data)
+	return p.render(data, nil)
+}
+
+// render requires an explicit history slot when continuing a chat.
+func (p *Prompt) render(data map[string]any, history []Message) ([]Message, error) {
+	tpl, err := raymond.Parse(p.Template)
+	if err != nil {
+		return nil, fmt.Errorf("template error: %w", err)
+	}
+	marker := "<<<dotprompt:history:" + rand.Text() + ">>>"
+	tpl.RegisterHelper("history", func() raymond.SafeString {
+		return raymond.SafeString(marker)
+	})
+	rendered, err := tpl.Exec(data)
 	if err != nil {
 		return nil, fmt.Errorf("template error: %w", err)
 	}
 
+	before, after, found := strings.Cut(rendered, marker)
+	if history != nil && !found {
+		return nil, fmt.Errorf("follow-up prompt requires {{history}}")
+	}
+	if found && strings.Contains(after, marker) {
+		return nil, fmt.Errorf("prompt may render {{history}} only once")
+	}
+	messages := splitMessages(before)
+	var next []Message
+	if found {
+		next = splitMessages(after)
+	}
+	if len(messages)+len(next) == 0 {
+		return nil, fmt.Errorf("prompt rendered to no content")
+	}
+	messages = append(messages, history...)
+	return append(messages, next...), nil
+}
+
+func splitMessages(rendered string) []Message {
 	var messages []Message
 	role := "user"
 	locs := roleMarkerRe.FindAllStringSubmatchIndex(rendered, -1)
@@ -122,10 +157,7 @@ func (p *Prompt) Render(data map[string]any) ([]Message, error) {
 		pos = loc[1]
 	}
 	appendMsg(role, rendered[pos:])
-	if len(messages) == 0 {
-		return nil, fmt.Errorf("prompt rendered to no content")
-	}
-	return messages, nil
+	return messages
 }
 
 // ValidateSchema checks value against a JSON Schema from frontmatter.

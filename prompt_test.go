@@ -188,6 +188,29 @@ func TestRender(t *testing.T) {
 	}
 }
 
+func TestRenderHistoryPlacement(t *testing.T) {
+	prompt := &Prompt{Template: `{{role "system"}}Be concise.
+{{history}}
+{{role "user"}}Try again.`}
+	history := []Message{{Role: "assistant", Content: "First reply."}}
+	got, err := prompt.render(nil, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Message{
+		{Role: "system", Content: "Be concise."},
+		{Role: "assistant", Content: "First reply."},
+		{Role: "user", Content: "Try again."},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("messages = %#v, want %#v", got, want)
+	}
+	prompt.Template += "{{history}}"
+	if _, err := prompt.render(nil, history); err == nil {
+		t.Fatal("expected repeated history to fail")
+	}
+}
+
 func TestValidateSchema(t *testing.T) {
 	// YAML-style schema: string keys, int values (not float64).
 	schema := map[string]any{

@@ -10,9 +10,10 @@ import (
 	"strings"
 )
 
-const usage = `Usage: dotprompt-cli [flags] <file.prompt>
+const usage = `Usage: dotprompt-cli [flags] <file.prompt> [follow-up.prompt ...]
 
-Run a local Dotprompt file against a configured model backend.
+Run local Dotprompt files as successive turns of one conversation.
+Each follow-up must place prior messages with {{history}}.
 
 Flags:
   --dry-run        Print the resolved model request without calling a model
@@ -68,13 +69,13 @@ Full prompt:
   {{question}} {{media url=image}}`
 
 type options struct {
-	promptPath string
-	dataPath   string
-	configPath string
-	model      string
-	dryRun     bool
-	stream     bool
-	metrics    bool
+	promptPaths []string
+	dataPath    string
+	configPath  string
+	model       string
+	dryRun      bool
+	stream      bool
+	metrics     bool
 }
 
 func parseArgs(args []string) (*options, error) {
@@ -118,17 +119,17 @@ func parseArgs(args []string) (*options, error) {
 			if strings.HasPrefix(arg, "-") {
 				return nil, fmt.Errorf("unknown flag %s", arg)
 			}
-			if opts.promptPath != "" {
-				return nil, fmt.Errorf("unexpected extra argument %q", arg)
-			}
-			opts.promptPath = arg
+			opts.promptPaths = append(opts.promptPaths, arg)
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
-	if opts.promptPath == "" {
+	if len(opts.promptPaths) == 0 {
 		return nil, fmt.Errorf("missing prompt file argument")
+	}
+	if opts.dryRun && len(opts.promptPaths) > 1 {
+		return nil, fmt.Errorf("--dry-run requires a single prompt file; follow-ups depend on live replies")
 	}
 	return opts, nil
 }
@@ -178,10 +179,6 @@ func run() error {
 		return fmt.Errorf("%w\n\n%s", err, usage)
 	}
 
-	prompt, err := ParsePromptFile(opts.promptPath)
-	if err != nil {
-		return err
-	}
 	configPath := opts.configPath
 	if configPath == "" {
 		configPath = DefaultConfigPath()
@@ -191,6 +188,30 @@ func run() error {
 		return err
 	}
 
+	var stdin io.Reader
+	if stat, err := os.Stdin.Stat(); err == nil && stat.Mode()&os.ModeCharDevice == 0 {
+		stdin = os.Stdin
+	}
+	return runChat(opts, cfg, configPath, stdin, os.Stdout, os.Stderr)
+}
+
+func runChat(opts *options, cfg *Config, configPath string, stdin io.Reader, out, diagnostic io.Writer) error {
+	var history []Message
+	for i, path := range opts.promptPaths {
+		final := i == len(opts.promptPaths)-1
+		if err := runTurn(opts, cfg, configPath, path, stdin, &history, final, out, diagnostic); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		stdin = nil
+	}
+	return nil
+}
+
+func runTurn(opts *options, cfg *Config, configPath, path string, stdin io.Reader, history *[]Message, final bool, out, diagnostic io.Writer) error {
+	prompt, err := ParsePromptFile(path)
+	if err != nil {
+		return err
+	}
 	modelRef := opts.model
 	if modelRef == "" {
 		modelRef = prompt.Frontmatter.Model
@@ -206,10 +227,6 @@ func run() error {
 		return err
 	}
 
-	var stdin io.Reader
-	if stat, err := os.Stdin.Stat(); err == nil && stat.Mode()&os.ModeCharDevice == 0 {
-		stdin = os.Stdin
-	}
 	input, err := collectInput(prompt, opts.dataPath, stdin)
 	if err != nil {
 		return err
@@ -219,7 +236,7 @@ func run() error {
 			return err
 		}
 	}
-	messages, err := prompt.Render(input)
+	messages, err := prompt.render(input, *history)
 	if err != nil {
 		return err
 	}
@@ -273,31 +290,28 @@ func run() error {
 			"base_url": endpoint.BaseURL,
 			"request":  req,
 		}
-		out, err := json.MarshalIndent(preview, "", "  ")
+		body, err := json.MarshalIndent(preview, "", "  ")
 		if err != nil {
 			return err
 		}
-		fmt.Println(string(out))
-		return nil
+		_, err = fmt.Fprintln(out, string(body))
+		return err
 	}
 
 	var result ExecutionResult
-	if opts.stream {
-		result, err = ExecuteStream(context.Background(), endpoint, req, os.Stdout, opts.metrics)
+	if opts.stream && final {
+		result, err = ExecuteStream(context.Background(), endpoint, req, out, opts.metrics)
 		if err == nil {
-			fmt.Println()
+			_, err = fmt.Fprintln(out)
 		}
 	} else {
 		result, err = Execute(context.Background(), endpoint, req)
-		if err == nil {
-			fmt.Println(result.Text)
-		}
 	}
 	if err != nil {
 		return err
 	}
 	if opts.metrics {
-		if err := json.NewEncoder(os.Stderr).Encode(result.Metrics); err != nil {
+		if err := json.NewEncoder(diagnostic).Encode(result.Metrics); err != nil {
 			return err
 		}
 	}
@@ -310,6 +324,12 @@ func run() error {
 		if err := ValidateSchema(schema, parsed, "output"); err != nil {
 			return err
 		}
+	}
+	if !final {
+		*history = append(messages, Message{Role: "assistant", Content: result.Text, literal: true})
+	} else if !opts.stream {
+		_, err = fmt.Fprintln(out, result.Text)
+		return err
 	}
 	return nil
 }
