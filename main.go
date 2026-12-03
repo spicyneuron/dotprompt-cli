@@ -18,7 +18,7 @@ Each follow-up must place prior messages with {{history}}.
 Flags:
   --dry-run        Print the resolved model request without calling a model
   --stream         Stream response text as it is generated
-  --metrics        Print request metrics as JSON to stderr
+  --json           Emit JSONL results with metrics, and deltas with --stream
   --data <file>    JSON file with template input variables
   --model <ref>    Override the model, as provider/model
   --config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
@@ -34,7 +34,7 @@ Examples:
   echo '{"name":"Ada"}' | dotprompt-cli greet.prompt
   echo '{"image":"photo.jpg"}' | dotprompt-cli vision.prompt
   cat notes.txt | dotprompt-cli summarize.prompt
-  dotprompt-cli --stream --metrics greet.prompt 2>metrics.json
+  dotprompt-cli --json --stream greet.prompt
   dotprompt-cli --dry-run --model provider/model greet.prompt
 
 Simple prompt:
@@ -75,7 +75,7 @@ type options struct {
 	model       string
 	dryRun      bool
 	stream      bool
-	metrics     bool
+	jsonOutput  bool
 }
 
 func parseArgs(args []string) (*options, error) {
@@ -94,8 +94,8 @@ func parseArgs(args []string) (*options, error) {
 			opts.dryRun = true
 		case "--stream":
 			opts.stream = true
-		case "--metrics":
-			opts.metrics = true
+		case "--json":
+			opts.jsonOutput = true
 		case "--data":
 			opts.dataPath, err = needValue(i, arg)
 			i++
@@ -192,14 +192,33 @@ func run() error {
 	if stat, err := os.Stdin.Stat(); err == nil && stat.Mode()&os.ModeCharDevice == 0 {
 		stdin = os.Stdin
 	}
-	return runChat(opts, cfg, configPath, stdin, os.Stdout, os.Stderr)
+	return runChat(opts, cfg, configPath, stdin, os.Stdout)
 }
 
-func runChat(opts *options, cfg *Config, configPath string, stdin io.Reader, out, diagnostic io.Writer) error {
+type turnEvent struct {
+	Type    string   `json:"type"`
+	Turn    int      `json:"turn"`
+	Prompt  string   `json:"prompt,omitempty"`
+	Text    string   `json:"text"`
+	Metrics *Metrics `json:"metrics,omitempty"`
+}
+
+type deltaWriter struct {
+	encoder *json.Encoder
+	turn    int
+}
+
+func (w deltaWriter) Write(p []byte) (int, error) {
+	if err := w.encoder.Encode(turnEvent{Type: "delta", Turn: w.turn, Text: string(p)}); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func runChat(opts *options, cfg *Config, configPath string, stdin io.Reader, out io.Writer) error {
 	var history []Message
 	for i, path := range opts.promptPaths {
-		final := i == len(opts.promptPaths)-1
-		if err := runTurn(opts, cfg, configPath, path, stdin, &history, final, out, diagnostic); err != nil {
+		if err := runTurn(opts, cfg, configPath, i, stdin, &history, out); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		stdin = nil
@@ -207,7 +226,9 @@ func runChat(opts *options, cfg *Config, configPath string, stdin io.Reader, out
 	return nil
 }
 
-func runTurn(opts *options, cfg *Config, configPath, path string, stdin io.Reader, history *[]Message, final bool, out, diagnostic io.Writer) error {
+func runTurn(opts *options, cfg *Config, configPath string, index int, stdin io.Reader, history *[]Message, out io.Writer) error {
+	path := opts.promptPaths[index]
+	final := index == len(opts.promptPaths)-1
 	prompt, err := ParsePromptFile(path)
 	if err != nil {
 		return err
@@ -247,7 +268,7 @@ func runTurn(opts *options, cfg *Config, configPath, path string, stdin io.Reade
 
 	if opts.dryRun {
 		if opts.stream {
-			req = enableStreaming(endpoint, req, opts.metrics)
+			req = enableStreaming(endpoint, req, opts.jsonOutput)
 		}
 		truncate := func(payload map[string]any) {
 			for key, raw := range payload {
@@ -298,10 +319,18 @@ func runTurn(opts *options, cfg *Config, configPath, path string, stdin io.Reade
 		return err
 	}
 
+	var encoder *json.Encoder
+	if opts.jsonOutput {
+		encoder = json.NewEncoder(out)
+	}
 	var result ExecutionResult
 	if opts.stream && final {
-		result, err = ExecuteStream(context.Background(), endpoint, req, out, opts.metrics)
-		if err == nil {
+		streamOut := out
+		if encoder != nil {
+			streamOut = deltaWriter{encoder: encoder, turn: index + 1}
+		}
+		result, err = ExecuteStream(context.Background(), endpoint, req, streamOut, opts.jsonOutput)
+		if err == nil && encoder == nil {
 			_, err = fmt.Fprintln(out)
 		}
 	} else {
@@ -310,12 +339,6 @@ func runTurn(opts *options, cfg *Config, configPath, path string, stdin io.Reade
 	if err != nil {
 		return err
 	}
-	if opts.metrics {
-		if err := json.NewEncoder(diagnostic).Encode(result.Metrics); err != nil {
-			return err
-		}
-	}
-
 	if schema := prompt.Frontmatter.Output.Schema; schema != nil {
 		var parsed any
 		if err := json.Unmarshal([]byte(result.Text), &parsed); err != nil {
@@ -327,7 +350,13 @@ func runTurn(opts *options, cfg *Config, configPath, path string, stdin io.Reade
 	}
 	if !final {
 		*history = append(messages, Message{Role: "assistant", Content: result.Text, literal: true})
-	} else if !opts.stream {
+	}
+	if encoder != nil {
+		return encoder.Encode(turnEvent{
+			Type: "completed", Turn: index + 1, Prompt: path, Text: result.Text, Metrics: &result.Metrics,
+		})
+	}
+	if final && !opts.stream {
 		_, err = fmt.Fprintln(out, result.Text)
 		return err
 	}

@@ -86,8 +86,8 @@ Make Sunday cheaper.
 Each file produces one model request. The transcript stays in memory for the run
 and includes visible assistant replies, not provider reasoning state. Stdin is
 only read for the first file, while `--data` applies to every file. Only the
-final reply goes to stdout. `--stream` streams the final reply, and `--metrics`
-prints one metrics record per request. A failed turn stops the run.
+final reply goes to stdout by default. `--stream` streams the final reply.
+Use `--json` to see every completed turn and its metrics. A failed turn stops the run.
 `--dry-run` is limited to one file because follow-ups depend on live replies.
 
 ## Configuration
@@ -98,7 +98,7 @@ Settings come from three places:
 | --- | --- | --- |
 | `config.yaml` and environment | User or machine | Provider connections, credentials, and the default model |
 | `.prompt` file | Reusable prompt | Model, provider request settings, input defaults and schemas, and the rendered messages |
-| Command line | One run | Model override, template input, streaming, metrics, and the dry-run preview |
+| Command line | One run | Model override, template input, response output, streaming, and the dry-run preview |
 
 `config.yaml` and the `config:` block inside a prompt are separate: the file configures how the CLI reaches providers, while the prompt block is copied into the provider request.
 
@@ -185,7 +185,7 @@ Local file paths (relative to the working directory, `~/` expands to your home d
 ```txt
 --dry-run        Print the resolved model request without calling a model
 --stream         Stream response text as it is generated
---metrics        Print request metrics as JSON to stderr
+--json           Emit JSONL results with metrics, and deltas with --stream
 --data <file>    JSON file with template input variables
 --model <ref>    Override the model, as provider/model
 --config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
@@ -206,30 +206,33 @@ Piped stdin that is a JSON object is merged as variables. Any other piped text i
 cat notes.txt | dotprompt-cli summarize.prompt
 ```
 
-### Streaming and metrics
+### JSON output and streaming
 
-Add `--metrics` to write request metadata as one JSON object to stderr while keeping stdout clean. Combine it with `--stream` to print response text as it is generated and report `ttft_ms`:
+Use `--json` to write one `completed` JSON object per successful turn to stdout,
+in order, one object per line. Each object includes the 1-based turn number,
+the prompt path as supplied, the full reply as a string, and normalized
+request metrics. This is independent of the model's `output.format`.
 
 ```sh
-dotprompt-cli --stream --metrics greet.prompt >answer.txt 2>metrics.json
+dotprompt-cli --json --stream first.prompt follow-up.prompt >turns.jsonl
 ```
 
-For example:
+With `--stream`, the final turn also emits `delta` objects as text arrives.
+Read only `completed` records if you don't need live text. Example record
+sequence (metrics abbreviated):
 
-```json
-{
-  "request_id": "request-abc123",
-  "model": "model-name",
-  "prompt_tokens": 124,
-  "cached_prompt_tokens": 20,
-  "completion_tokens": 86,
-  "reasoning_tokens": 32,
-  "total_tokens": 210,
-  "ttft_ms": 241.397,
-  "total_time_ms": 1842.125,
-  "tokens_per_second": 46.685,
-  "cost_usd": 0.00123
-}
+```jsonl
+{"type":"completed","turn":1,"prompt":"first.prompt","text":"Try the train.","metrics":{"total_tokens":82}}
+{"type":"delta","turn":2,"text":"The off-peak "}
+{"type":"delta","turn":2,"text":"fare is cheaper."}
+{"type":"completed","turn":2,"prompt":"follow-up.prompt","text":"The off-peak fare is cheaper.","metrics":{"total_tokens":96}}
 ```
 
+`--json` replaces `--metrics`. The `metrics` object contains timing, token usage,
+and any available model, request ID, or cost information. `ttft_ms` is only
+measured when streaming.
 `cached_prompt_tokens` and `reasoning_tokens` are subsets of their parent totals. `tokens_per_second` is completion tokens divided by total request time, and `cost_usd` is provider-reported; provider-dependent values may be `null`.
+
+If a turn fails, any records already emitted stay on stdout. The CLI does not
+emit a `completed` record for that turn, reports the error on stderr, and exits
+nonzero. `--dry-run` still prints the request preview instead of turn records.

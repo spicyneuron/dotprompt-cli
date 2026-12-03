@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -24,8 +25,8 @@ func TestParseArgs(t *testing.T) {
 	}{
 		{
 			name: "flags after positional",
-			args: []string{"p.prompt", "--dry-run", "--stream", "--metrics", "--data", "d.json"},
-			want: options{promptPaths: []string{"p.prompt"}, dryRun: true, stream: true, metrics: true, dataPath: "d.json"},
+			args: []string{"p.prompt", "--dry-run", "--stream", "--json", "--data", "d.json"},
+			want: options{promptPaths: []string{"p.prompt"}, dryRun: true, stream: true, jsonOutput: true, dataPath: "d.json"},
 		},
 		{
 			name: "flags before positional",
@@ -34,7 +35,7 @@ func TestParseArgs(t *testing.T) {
 		},
 		{name: "missing prompt file", args: []string{"--dry-run"}, wantErr: "missing prompt file"},
 		{name: "missing flag value", args: []string{"p.prompt", "--data"}, wantErr: "requires a value"},
-		{name: "unknown flag", args: []string{"p.prompt", "--json"}, wantErr: "unknown flag"},
+		{name: "removed metrics flag", args: []string{"p.prompt", "--metrics"}, wantErr: "unknown flag"},
 		{name: "chat order", args: []string{"a.prompt", "b.prompt"}, want: options{promptPaths: []string{"a.prompt", "b.prompt"}}},
 		{name: "dry run chat", args: []string{"a.prompt", "b.prompt", "--dry-run"}, wantErr: "requires a single prompt file"},
 	}
@@ -102,7 +103,7 @@ func TestRunChat(t *testing.T) {
 			}}
 			opts := &options{promptPaths: []string{first, second}}
 			var out bytes.Buffer
-			err := runChat(opts, cfg, "", strings.NewReader("Write a draft."), &out, io.Discard)
+			err := runChat(opts, cfg, "", strings.NewReader("Write a draft."), &out)
 			mu.Lock()
 			defer mu.Unlock()
 			if tc.wantError != "" {
@@ -128,6 +129,135 @@ func TestRunChat(t *testing.T) {
 			}
 			if out.String() != "Revised draft\n" {
 				t.Errorf("output = %q, want only final reply", out.String())
+			}
+		})
+	}
+}
+
+func TestRunChatJSON(t *testing.T) {
+	const firstText = `{"draft":true}`
+	type record struct {
+		Type, Prompt, Text string
+		Turn               int
+		Metrics            map[string]any
+	}
+	for _, tc := range []struct {
+		name   string
+		single bool
+		stream bool
+		fail   bool
+		want   []record
+	}{
+		{name: "single turn", single: true, want: []record{{Type: "completed", Turn: 1, Text: firstText}}},
+		{name: "multiple turns", want: []record{
+			{Type: "completed", Turn: 1, Text: firstText},
+			{Type: "completed", Turn: 2, Text: "Line one\nLine two"},
+		}},
+		{name: "stream final turn", stream: true, want: []record{
+			{Type: "completed", Turn: 1, Text: firstText},
+			{Type: "delta", Turn: 2, Text: "Line one\n"},
+			{Type: "delta", Turn: 2, Text: "Line two"},
+			{Type: "completed", Turn: 2, Text: "Line one\nLine two"},
+		}},
+		{name: "invalid final response", stream: true, fail: true, want: []record{
+			{Type: "completed", Turn: 1, Text: firstText},
+			{Type: "delta", Turn: 2, Text: "Line one\n"},
+			{Type: "delta", Turn: 2, Text: "Line two"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Messages []struct{ Content string }
+					Stream   bool
+					Options  struct {
+						IncludeUsage bool `json:"include_usage"`
+					} `json:"stream_options"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				followUp := len(body.Messages) > 1
+				if body.Stream != (followUp && tc.stream) {
+					t.Errorf("stream = %t on follow-up = %t", body.Stream, followUp)
+				}
+				if body.Stream {
+					if !body.Options.IncludeUsage {
+						t.Error("JSON stream did not request usage")
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Line one\\n\"}}]}\n\n")
+					io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Line two\"}}]}\n\n")
+					io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n")
+					return
+				}
+				text := firstText
+				if followUp {
+					text = "Line one\nLine two"
+				}
+				json.NewEncoder(w).Encode(map[string]any{
+					"choices": []any{map[string]any{"message": map[string]any{"content": text}}},
+					"usage":   map[string]int{"prompt_tokens": 4, "completion_tokens": 1},
+				})
+			}))
+			defer server.Close()
+
+			paths := []string{writePrompt(t, "Write a draft.")}
+			if !tc.single {
+				followUp := "{{history}}\nRevise it."
+				if tc.fail {
+					followUp = "---\noutput:\n  schema: {draft: boolean}\n---\n" + followUp
+				}
+				paths = append(paths, writePrompt(t, followUp))
+			}
+			cfg := &Config{DefaultModel: "local/test", Providers: map[string]ProviderConfig{
+				"local": {BaseURL: server.URL},
+			}}
+			var out bytes.Buffer
+			opts := &options{promptPaths: paths, jsonOutput: true, stream: tc.stream}
+			err := runChat(opts, cfg, "", nil, &out)
+			if tc.fail {
+				if err == nil || !strings.Contains(err.Error(), "output is not valid JSON") {
+					t.Fatalf("error = %v, want invalid output after the stream", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			scanner := bufio.NewScanner(&out)
+			for _, want := range tc.want {
+				if !scanner.Scan() {
+					t.Fatalf("missing record %+v", want)
+				}
+				var got record
+				if err := json.Unmarshal(scanner.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if want.Type == "completed" {
+					want.Prompt = paths[want.Turn-1]
+					tokens := 5.0
+					streamed := want.Turn == 2 && tc.stream
+					if streamed {
+						tokens = 7
+					}
+					if cost, ok := got.Metrics["cost_usd"]; !ok || cost != nil {
+						t.Errorf("missing or non-null cost in %+v", got.Metrics)
+					}
+					if got.Metrics["total_tokens"] != tokens || (got.Metrics["ttft_ms"] != nil) != streamed {
+						t.Errorf("unexpected metrics: %+v", got.Metrics)
+					}
+					got.Metrics = nil
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("record = %+v, want %+v", got, want)
+				}
+			}
+			if scanner.Scan() {
+				t.Errorf("extra record: %s", scanner.Text())
+			}
+			if err := scanner.Err(); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
