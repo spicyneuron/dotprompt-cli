@@ -1,0 +1,7 @@
+---
+status: new
+---
+
+Support the native Anthropic Messages API
+
+Add native Anthropic Messages API support so users can call Claude directly, not only through the OpenAI-compatible endpoint. Keep the compatibility endpoint available for existing configurations. Cover request serialization, streaming and non-streaming responses, and errors with offline tests. Document how to select the native API and which features it supports.
