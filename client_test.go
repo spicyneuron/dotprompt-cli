@@ -61,6 +61,228 @@ func TestBuildRequestTemperatureZero(t *testing.T) {
 	}
 }
 
+func TestBuildMessagesRequest(t *testing.T) {
+	p := &Prompt{}
+	options := map[string]any{"effort": "low"}
+	p.Frontmatter.Config = map[string]any{"max_tokens": 200, "temperature": 0, "output_config": options}
+	schema := map[string]any{"type": "object", "additionalProperties": false}
+	p.Frontmatter.Output.Schema = schema
+	ep := &Endpoint{Model: "claude", ProviderConfig: ProviderConfig{API: "messages"}}
+	body, err := BuildRequest(p, ep, []Message{
+		{Role: "system", Content: "Be concise."},
+		{Role: "user", Content: "What is this? <<<dotprompt:media:https://x.test/image.png>>>"},
+		{Role: "assistant", Content: "A photo."},
+		{Role: "system", Content: "Use plain language."},
+		{Role: "user", Content: "And this? <<<dotprompt:media:data:application/pdf;base64,AAAA>>>"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"model":       "claude",
+		"max_tokens":  200,
+		"temperature": 0,
+		"system": []any{
+			map[string]any{"type": "text", "text": "Be concise."},
+			map[string]any{"type": "text", "text": "Use plain language."},
+		},
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "text", "text": "What is this?"},
+				map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": "https://x.test/image.png"}},
+			}},
+			map[string]any{"role": "assistant", "content": "A photo."},
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "text", "text": "And this?"},
+				map[string]any{"type": "document", "source": map[string]any{"type": "base64", "media_type": "application/pdf", "data": "AAAA"}},
+			}},
+		},
+		"output_config": map[string]any{"effort": "low", "format": map[string]any{"type": "json_schema", "schema": schema}},
+	}
+	if !reflect.DeepEqual(body, want) {
+		t.Errorf("body = %#v, want %#v", body, want)
+	}
+	if _, exists := options["format"]; exists {
+		t.Error("BuildRequest mutated frontmatter config")
+	}
+}
+
+func TestBuildMessagesRequestErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		config  map[string]any
+		message Message
+		format  string
+		want    string
+	}{
+		{name: "missing token limit", want: "config.max_tokens"},
+		{name: "unsupported role", message: Message{Role: "tool"}, want: "unsupported Messages role"},
+		{name: "system media", message: Message{Role: "system", Content: "<<<dotprompt:media:https://x.test/image.png>>>"}, want: "system messages must contain only text"},
+		{name: "system override", config: map[string]any{"system": "override"}, want: "managed by dotprompt-cli"},
+		{name: "unsupported media", message: Message{Role: "user", Content: "<<<dotprompt:media:data:audio/wav;base64,AAAA>>>"}, want: "audio/wav"},
+		{name: "schema required", format: "json", want: "output.schema"},
+		{name: "format collision", config: map[string]any{"output_config": map[string]any{"format": true}}, format: "text", want: "output_config.format"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &Prompt{}
+			messages := []Message{{Role: "user", Content: "Hello"}}
+			if tt.name != "missing token limit" {
+				p.Frontmatter.Config = map[string]any{"max_tokens": 200}
+			}
+			for key, value := range tt.config {
+				p.Frontmatter.Config[key] = value
+			}
+			if tt.message.Role != "" {
+				messages = append(messages, tt.message)
+			}
+			p.Frontmatter.Output.Format = tt.format
+			ep := &Endpoint{Model: "claude", ProviderConfig: ProviderConfig{API: "messages"}}
+			if _, err := BuildRequest(p, ep, messages); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestExecuteMessages(t *testing.T) {
+	const id = "msg-test"
+	for _, stream := range []bool{false, true} {
+		name := "buffered"
+		if stream {
+			name = "streaming"
+		}
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
+					t.Errorf("request = %s %s", r.Method, r.URL.Path)
+				}
+				if r.Header.Get("x-api-key") != "fake-key" || r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("Authorization") != "" {
+					t.Errorf("unexpected request headers: %v", r.Header)
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				_, streamSet := body["stream"]
+				_, streamOptions := body["stream_options"]
+				if streamSet != stream || (stream && body["stream"] != true) || streamOptions {
+					t.Errorf("unexpected stream settings: %#v", body)
+				}
+				if body["model"] != "claude" || body["max_tokens"] != float64(200) {
+					t.Errorf("unexpected request body: %#v", body)
+				}
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					io.WriteString(w, "event: message_start\n"+`data: {"type":"message_start","message":{"id":"msg-test","model":"claude","usage":{"input_tokens":4,"cache_creation_input_tokens":2,"cache_read_input_tokens":3,"output_tokens":1}}}`+"\n\n"+
+						`data: {"type":"content_block_start","content_block":{"type":"text","text":""}}`+"\n\n"+
+						`data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"ignored"}}`+"\n\n"+
+						`data: {"type":"ping"}`+"\n\n"+
+						`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hel"}}`+"\n\n"+
+						`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"lo"}}`+"\n\n"+
+						`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`+"\n\n"+
+						`data: {"type":"message_stop"}`+"\n\n")
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{"id":"msg-test","model":"claude","stop_reason":"end_turn",
+						"content":[{"type":"text","text":"hel"},{"type":"thinking","thinking":"ignored"},{"type":"text","text":"lo"}],
+						"usage":{"input_tokens":4,"cache_creation_input_tokens":2,"cache_read_input_tokens":3,"output_tokens":5}}`)
+				}
+			}))
+			defer server.Close()
+
+			ep := &Endpoint{Provider: "anthropic", Model: "claude", ProviderConfig: ProviderConfig{
+				API: "messages", BaseURL: server.URL + "/v1/", APIKey: "fake-key",
+			}}
+			p := &Prompt{}
+			p.Frontmatter.Config = map[string]any{"max_tokens": 200}
+			body, err := BuildRequest(p, ep, []Message{{Role: "user", Content: "Hello"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result ExecutionResult
+			if stream {
+				var out strings.Builder
+				result, err = ExecuteStream(context.Background(), ep, body, &out, true)
+				if out.String() != "hello" {
+					t.Errorf("streamed text = %q", out.String())
+				}
+			} else {
+				result, err = Execute(context.Background(), ep, body)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := result.Metrics
+			if result.Text != "hello" || m.RequestID != id || m.Model != "claude" ||
+				m.PromptTokens == nil || *m.PromptTokens != 9 || m.CachedPromptTokens == nil || *m.CachedPromptTokens != 3 ||
+				m.CompletionTokens == nil || *m.CompletionTokens != 5 || m.TotalTokens == nil || *m.TotalTokens != 14 ||
+				(m.TTFTMilliseconds != nil) != stream {
+				t.Errorf("result = %+v", result)
+			}
+		})
+	}
+}
+
+func TestExecuteMessagesErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		stream  bool
+		status  int
+		payload string
+		want    string
+	}{
+		{name: "HTTP error", status: 429, payload: `{"type":"error","error":{"message":"try later"}}`, want: "429 Too Many Requests: try later"},
+		{name: "stream HTTP error", stream: true, status: 429, payload: `{"type":"error","error":{"message":"try later"}}`, want: "429 Too Many Requests: try later"},
+		{name: "malformed response", payload: `{`, want: "invalid response"},
+		{name: "refusal", payload: `{"stop_reason":"refusal"}`, want: "model refused"},
+		{name: "missing text", payload: `{"content":[{"type":"thinking","thinking":"ignored"}]}`, want: "no output text"},
+		{name: "stream error", stream: true, payload: `data: {"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}` + "\n\n", want: "overloaded"},
+		{name: "malformed event", stream: true, payload: "data: {\n\n", want: "invalid stream event"},
+		{name: "interrupted stream", stream: true, payload: `data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}` + "\n\n", want: "stream ended before message_stop"},
+		{name: "truncated response", stream: true, payload: `data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}` + "\n\n" + `data: {"type":"message_stop"}` + "\n\n", want: "response incomplete: max_tokens"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.status != 0 {
+					w.WriteHeader(tt.status)
+				}
+				io.WriteString(w, tt.payload)
+			}))
+			defer server.Close()
+			ep := &Endpoint{Provider: "anthropic", ProviderConfig: ProviderConfig{API: "messages", BaseURL: server.URL}}
+			var err error
+			if tt.stream {
+				_, err = ExecuteStream(context.Background(), ep, nil, io.Discard, true)
+			} else {
+				_, err = Execute(context.Background(), ep, nil)
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestMessagesDoesNotFollowRedirects(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("native request followed redirect")
+	}))
+	defer target.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	ep := &Endpoint{Provider: "anthropic", ProviderConfig: ProviderConfig{
+		API: "messages", BaseURL: server.URL, APIKey: "fake-key",
+	}}
+	_, err := Execute(context.Background(), ep, nil)
+	if err == nil || !strings.Contains(err.Error(), "307 Temporary Redirect") {
+		t.Errorf("error = %v, want redirect error", err)
+	}
+}
+
 func TestBuildRequestRejectsManagedConfigFields(t *testing.T) {
 	for _, field := range []string{"model", "messages", "input", "stream"} {
 		t.Run(field, func(t *testing.T) {

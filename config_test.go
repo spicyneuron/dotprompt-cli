@@ -9,6 +9,7 @@ import (
 
 func TestResolveEndpoint(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "sk-test")
+	t.Setenv("ANTHROPIC_API_KEY", "anthropic-test")
 	t.Setenv("MY_KEY", "custom-key")
 	cfg := &Config{Providers: map[string]ProviderConfig{
 		"home":   {BaseURL: "https://home:9999/v1", APIKey: "static"},
@@ -16,6 +17,7 @@ func TestResolveEndpoint(t *testing.T) {
 		"nourl":  {APIKey: "k"},
 		"badapi": {API: "unknown", BaseURL: "https://x/v1"},
 		"openai": {BaseURL: "https://proxy/v1", APIKey: "override"},
+		"claude": {API: "messages", BaseURL: "https://api.anthropic.com/v1", APIKeyEnv: "ANTHROPIC_API_KEY"},
 	}}
 
 	tests := []struct {
@@ -31,7 +33,16 @@ func TestResolveEndpoint(t *testing.T) {
 			name:     "builtin provider with env key",
 			modelRef: "anthropic/claude-sonnet",
 			wantBase: "https://api.anthropic.com/v1",
+			wantKey:  "anthropic-test",
 			wantName: "claude-sonnet",
+		},
+		{
+			name:     "native Messages API",
+			modelRef: "claude/claude-sonnet",
+			wantBase: "https://api.anthropic.com/v1",
+			wantKey:  "anthropic-test",
+			wantName: "claude-sonnet",
+			wantAPI:  "messages",
 		},
 		{
 			name:     "user provider",

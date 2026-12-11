@@ -18,8 +18,8 @@ import (
 )
 
 func (ep *Endpoint) api() string {
-	if ep.API == apiResponses {
-		return apiResponses
+	if ep.API != "" {
+		return ep.API
 	}
 	return apiChatCompletions
 }
@@ -27,8 +27,22 @@ func (ep *Endpoint) api() string {
 // BuildRequest assembles a request for the endpoint's configured API.
 func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, error) {
 	api := ep.api()
-	wireMessages := make([]any, len(messages))
-	for i, m := range messages {
+	wireMessages := make([]any, 0, len(messages))
+	var system []any
+	for _, m := range messages {
+		if api == apiMessages {
+			switch m.Role {
+			case "system":
+				if !m.literal && mediaMarkerRe.MatchString(m.Content) {
+					return nil, fmt.Errorf("Messages API system messages must contain only text")
+				}
+				system = append(system, map[string]any{"type": "text", "text": m.Content})
+				continue
+			case "user", "assistant":
+			default:
+				return nil, fmt.Errorf("unsupported Messages role %q (want system, user, or assistant)", m.Role)
+			}
+		}
 		var content any = m.Content
 		if !m.literal {
 			var err error
@@ -37,7 +51,7 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 				return nil, err
 			}
 		}
-		wireMessages[i] = map[string]any{"role": m.Role, "content": content}
+		wireMessages = append(wireMessages, map[string]any{"role": m.Role, "content": content})
 	}
 	body := map[string]any{
 		"model": ep.Model,
@@ -46,6 +60,19 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 		body["input"] = wireMessages
 	} else {
 		body["messages"] = wireMessages
+	}
+	if len(system) > 0 {
+		body["system"] = system
+	}
+	formatField := ""
+	switch api {
+	case apiResponses:
+		formatField = "text"
+	case apiMessages:
+		formatField = "output_config"
+		if p.Frontmatter.Config["max_tokens"] == nil {
+			return nil, fmt.Errorf("Messages API requires config.max_tokens")
+		}
 	}
 	format := p.Frontmatter.Output.Format
 	outputConfigured := format != "" || p.Frontmatter.Output.Schema != nil
@@ -56,15 +83,19 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 		switch key {
 		case "model", "messages", "input", "stream":
 			return nil, fmt.Errorf("config field %q is managed by dotprompt-cli", key)
+		case "system":
+			if api == apiMessages {
+				return nil, fmt.Errorf("config field %q is managed by dotprompt-cli", key)
+			}
 		}
 		if outputConfigured {
 			if api == apiChatCompletions && key == "response_format" {
 				return nil, fmt.Errorf(`config field "response_format" conflicts with output`)
 			}
-			if api == apiResponses && key == "text" {
-				if text, ok := value.(map[string]any); ok {
-					if _, exists := text["format"]; exists {
-						return nil, fmt.Errorf(`config field "text.format" conflicts with output`)
+			if formatField != "" && key == formatField {
+				if options, ok := value.(map[string]any); ok {
+					if _, exists := options["format"]; exists {
+						return nil, fmt.Errorf("config field %q conflicts with output", key+".format")
 					}
 				}
 			}
@@ -76,26 +107,28 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 	case "", "text":
 	case "json":
 		schema := p.Frontmatter.Output.Schema
-		if api == apiResponses {
+		if formatField != "" {
 			responseFormat := map[string]any{"type": "json_object"}
 			if schema != nil {
-				responseFormat = map[string]any{
-					"type": "json_schema", "name": "output", "schema": schema,
+				responseFormat = map[string]any{"type": "json_schema", "schema": schema}
+				if api == apiResponses {
+					responseFormat["name"] = "output"
 				}
+			} else if api == apiMessages {
+				return nil, fmt.Errorf("Messages API JSON output requires output.schema")
 			}
-			text := map[string]any{}
-			if configured, exists := body["text"]; exists {
-				configuredText, ok := configured.(map[string]any)
+			options := map[string]any{}
+			if configured, exists := body[formatField]; exists {
+				configuredOptions, ok := configured.(map[string]any)
 				if !ok {
-					return nil, fmt.Errorf(`config field "text" must be an object when output format is json`)
+					return nil, fmt.Errorf("config field %q must be an object when output format is json", formatField)
 				}
-				text = make(map[string]any, len(configuredText)+1)
-				for key, value := range configuredText {
-					text[key] = value
+				for key, value := range configuredOptions {
+					options[key] = value
 				}
 			}
-			text["format"] = responseFormat
-			body["text"] = text
+			options["format"] = responseFormat
+			body[formatField] = options
 		} else if schema != nil {
 			body["response_format"] = map[string]any{
 				"type":        "json_schema",
@@ -141,13 +174,18 @@ func messageContent(content, api string) (any, error) {
 	return parts, nil
 }
 
-// mediaPart builds the wire content part for one {{media}} reference,
-// shaped by MIME type: images as image_url, audio as input_audio, and
-// anything else as a file attachment. Remote URLs pass through as
-// image_url — the only part type servers fetch themselves.
+// mediaPart builds an API-specific content part for a {{media}} reference.
+// Remote URLs are passed to the server as images, not downloaded here.
 func mediaPart(ref, api string) (map[string]any, error) {
 	if strings.Contains(ref, "://") {
-		if api == apiResponses {
+		switch api {
+		case apiMessages:
+			scheme, _, _ := strings.Cut(ref, "://")
+			if !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https") {
+				return nil, fmt.Errorf("Messages API media URLs must use HTTP or HTTPS")
+			}
+			return map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": ref}}, nil
+		case apiResponses:
 			return map[string]any{"type": "input_image", "image_url": ref}, nil
 		}
 		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": ref}}, nil
@@ -181,6 +219,22 @@ func mediaPart(ref, api string) (map[string]any, error) {
 		encoded = base64.StdEncoding.EncodeToString(b)
 	}
 	mimeType, _, _ = strings.Cut(mimeType, ";") // drop charset and base64 markers
+
+	if api == apiMessages {
+		var kind string
+		switch mimeType {
+		case "image/jpeg", "image/png", "image/gif", "image/webp":
+			kind = "image"
+		case "application/pdf":
+			kind = "document"
+		default:
+			return nil, fmt.Errorf("Messages API media does not support MIME type %q", mimeType)
+		}
+		return map[string]any{
+			"type":   kind,
+			"source": map[string]any{"type": "base64", "media_type": mimeType, "data": encoded},
+		}, nil
+	}
 
 	switch {
 	case strings.HasPrefix(mimeType, "image/"):
@@ -342,14 +396,105 @@ type responsesStreamEvent struct {
 	Response responsesResponse `json:"response"`
 }
 
+type messagesUsage struct {
+	InputTokens        *int `json:"input_tokens"`
+	OutputTokens       *int `json:"output_tokens"`
+	CacheCreationInput *int `json:"cache_creation_input_tokens"`
+	CacheReadInput     *int `json:"cache_read_input_tokens"`
+}
+
+// Anthropic reports cumulative values at message_delta, but may omit fields.
+func (u *messagesUsage) merge(delta messagesUsage) {
+	if delta.InputTokens != nil {
+		u.InputTokens = delta.InputTokens
+	}
+	if delta.OutputTokens != nil {
+		u.OutputTokens = delta.OutputTokens
+	}
+	if delta.CacheCreationInput != nil {
+		u.CacheCreationInput = delta.CacheCreationInput
+	}
+	if delta.CacheReadInput != nil {
+		u.CacheReadInput = delta.CacheReadInput
+	}
+}
+
+func (u messagesUsage) apiUsage() *apiUsage {
+	promptTokens := u.InputTokens
+	if promptTokens != nil {
+		total := *promptTokens
+		for _, cached := range []*int{u.CacheCreationInput, u.CacheReadInput} {
+			if cached != nil {
+				total += *cached
+			}
+		}
+		promptTokens = &total
+	}
+	return &apiUsage{
+		PromptTokens:     promptTokens,
+		CompletionTokens: u.OutputTokens,
+		PromptDetails:    &tokenDetails{CachedTokens: u.CacheReadInput},
+	}
+}
+
+type messagesTextBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type messagesResponse struct {
+	ID         string              `json:"id"`
+	Model      string              `json:"model"`
+	Content    []messagesTextBlock `json:"content"`
+	StopReason string              `json:"stop_reason"`
+	Usage      messagesUsage       `json:"usage"`
+	Error      *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+type messagesStreamEvent struct {
+	Type         string            `json:"type"`
+	Message      messagesResponse  `json:"message"`
+	ContentBlock messagesTextBlock `json:"content_block"`
+	Delta        struct {
+		Type       string `json:"type"`
+		Text       string `json:"text"`
+		StopReason string `json:"stop_reason"`
+	} `json:"delta"`
+	Usage messagesUsage `json:"usage"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func messagesOutcome(provider, stopReason string, hasText bool) error {
+	switch stopReason {
+	case "refusal":
+		return fmt.Errorf("%s: model refused", provider)
+	case "max_tokens", "model_context_window_exceeded", "pause_turn":
+		return fmt.Errorf("%s: response incomplete: %s", provider, stopReason)
+	case "tool_use":
+		return fmt.Errorf("%s: tool calling is not supported", provider)
+	}
+	if !hasText {
+		return fmt.Errorf("%s: response contained no output text", provider)
+	}
+	return nil
+}
+
 func postRequest(ctx context.Context, ep *Endpoint, body map[string]any) (*http.Response, time.Time, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
 	path := "/chat/completions"
-	if ep.api() == apiResponses {
+	api := ep.api()
+	switch api {
+	case apiResponses:
 		path = "/responses"
+	case apiMessages:
+		path = "/messages"
 	}
 	url := strings.TrimSuffix(ep.BaseURL, "/") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
@@ -357,7 +502,12 @@ func postRequest(ctx context.Context, ep *Endpoint, body map[string]any) (*http.
 		return nil, time.Time{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if ep.APIKey != "" {
+	if api == apiMessages {
+		req.Header.Set("anthropic-version", "2023-06-01")
+		if ep.APIKey != "" {
+			req.Header.Set("x-api-key", ep.APIKey)
+		}
+	} else if ep.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+ep.APIKey)
 	}
 	for k, v := range ep.Headers {
@@ -365,6 +515,12 @@ func postRequest(ctx context.Context, ep *Endpoint, body map[string]any) (*http.
 	}
 
 	client := &http.Client{}
+	if api == apiMessages {
+		// net/http does not treat x-api-key as a sensitive redirect header.
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
 	if ep.InsecureSkipVerify {
 		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
@@ -441,6 +597,31 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 		return ExecutionResult{}, fmt.Errorf("%s: %w", ep.Provider, err)
 	}
 	elapsed := time.Since(started)
+
+	if ep.api() == apiMessages {
+		var parsed messagesResponse
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
+		}
+		if parsed.Error != nil {
+			return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, parsed.Error.Message)
+		}
+		var text strings.Builder
+		hasText := false
+		for _, block := range parsed.Content {
+			if block.Type == "text" {
+				hasText = true
+				text.WriteString(block.Text)
+			}
+		}
+		if err := messagesOutcome(ep.Provider, parsed.StopReason, hasText); err != nil {
+			return ExecutionResult{}, err
+		}
+		return ExecutionResult{
+			Text:    text.String(),
+			Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage.apiUsage(), elapsed, nil),
+		}, nil
+	}
 
 	if ep.api() == apiResponses {
 		var parsed responsesResponse
@@ -533,7 +714,10 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	var usage *apiUsage
 	var ttft *time.Duration
 	var refusal strings.Builder
+	var native messagesResponse
+	hasNativeText := false
 	responseCompleted := false
+	api := ep.api()
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
 	for scanner.Scan() {
@@ -550,7 +734,40 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		}
 
 		var content string
-		if ep.api() == apiResponses {
+		if api == apiMessages {
+			var event messagesStreamEvent
+			if err := json.Unmarshal([]byte(data), &event); err != nil {
+				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
+			}
+			if event.Error != nil {
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, event.Error.Message)
+			}
+			if event.Type == "message_stop" {
+				responseCompleted = true
+				break
+			}
+			switch event.Type {
+			case "error":
+				return ExecutionResult{}, fmt.Errorf("%s: stream error", ep.Provider)
+			case "message_start":
+				native = event.Message
+			case "message_delta":
+				native.Usage.merge(event.Usage)
+				if event.Delta.StopReason != "" {
+					native.StopReason = event.Delta.StopReason
+				}
+			case "content_block_start":
+				if event.ContentBlock.Type == "text" {
+					hasNativeText = true
+					content = event.ContentBlock.Text
+				}
+			case "content_block_delta":
+				if event.Delta.Type == "text_delta" {
+					hasNativeText = true
+					content = event.Delta.Text
+				}
+			}
+		} else if api == apiResponses {
 			var event responsesStreamEvent
 			if err := json.Unmarshal([]byte(data), &event); err != nil {
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
@@ -623,7 +840,15 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	if err := scanner.Err(); err != nil {
 		return ExecutionResult{}, fmt.Errorf("%s: %w", ep.Provider, err)
 	}
-	if ep.api() == apiResponses {
+	if api == apiMessages {
+		if !responseCompleted {
+			return ExecutionResult{}, fmt.Errorf("%s: stream ended before message_stop", ep.Provider)
+		}
+		if err := messagesOutcome(ep.Provider, native.StopReason, hasNativeText); err != nil {
+			return ExecutionResult{}, err
+		}
+		id, model, usage = native.ID, native.Model, native.Usage.apiUsage()
+	} else if api == apiResponses {
 		if !responseCompleted {
 			return ExecutionResult{}, fmt.Errorf("%s: stream ended before terminal response event", ep.Provider)
 		}

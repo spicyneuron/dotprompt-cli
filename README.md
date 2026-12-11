@@ -21,6 +21,7 @@ Deviations from the spec:
 - `model` must be `provider/model` and routes via the config file rather than a Genkit plugin registry.
 - Raw (non-JSON) stdin is exposed as `{{stdin}}` — a CLI convenience, not part of Dotprompt.
 - The CLI requires an explicit `{{history}}` in each follow-up prompt instead of automatically placing history.
+- The native Anthropic Messages API requires `config.max_tokens` and does not support schema-free JSON output.
 
 ## Install
 
@@ -114,7 +115,7 @@ Models use `provider/model` references. `openai` and `anthropic` are built in an
 default_model: local/<model>
 providers:
   local:
-    api: chat_completions       # default; or responses
+    api: chat_completions       # default; or responses or messages
     base_url: http://localhost:8080/v1
     api_key: unused             # or api_key_env: MY_KEY_VAR
     headers:                    # optional extra request headers
@@ -123,6 +124,29 @@ providers:
 ```
 
 The built-in `openai` provider uses `POST /v1/responses`. The built-in `anthropic` provider and custom providers default to `POST /v1/chat/completions`; Anthropic is reached through its [OpenAI-compatible endpoint](https://docs.anthropic.com/en/api/openai-sdk). An `openai` provider override keeps the Responses default unless `api` is set explicitly.
+
+### Native Anthropic Messages API
+
+To opt in to the [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages/create) for `anthropic/<model>`, add this provider override to your CLI config:
+
+```yaml
+providers:
+  anthropic:
+    api: messages
+    base_url: https://api.anthropic.com/v1
+    api_key_env: ANTHROPIC_API_KEY
+```
+
+To keep both endpoints available in the same config, name the native provider something else (for example `claude`) and use `claude/<model>`. Native requests go to `POST /v1/messages` with `x-api-key` authentication and `anthropic-version: 2023-06-01`. The CLI does not follow redirects for native requests.
+
+Set the required token limit in the prompt frontmatter:
+
+```yaml
+config:
+  max_tokens: 1024
+```
+
+The CLI sends all `system` messages as top-level text blocks in prompt order. Only `user` and `assistant` messages go into the conversation. Native Messages supports buffered and streaming text replies with token usage. It reports a refusal, truncated response, or interrupted stream as a failed turn. Tool calling is not supported.
 
 ## Prompt files
 
@@ -144,11 +168,13 @@ config:
   max_output_tokens: 500
 ```
 
-The CLI rejects `config.model`, `config.messages`, `config.input`, and `config.stream` because it manages those fields. When `output.format` or `output.schema` is set, it also rejects `config.response_format` for Chat Completions and `config.text.format` for Responses because `output` controls structured-output formatting.
+The CLI rejects `config.model`, `config.messages`, `config.input`, and `config.stream` because it manages those fields. For native Messages it also manages `config.system`. When `output.format` or `output.schema` is set, it rejects `config.response_format` for Chat Completions, `config.text.format` for Responses, and `config.output_config.format` for Messages because `output` controls structured-output formatting.
 
 ### Input and output schemas
 
 `input.schema` validates merged input variables before rendering; a mismatch fails with a non-zero exit. `output.schema` implies JSON output and is sent as the protocol's JSON Schema response format. Whether and how strictly it constrains generation depends on the server. The response is also validated locally after the fact (printed either way; validation failure sets a non-zero exit).
+
+Native Messages requires `output.schema` when using `output.format: json`. The CLI sends the schema as `output_config.format` without rewriting it. The selected model must support [Anthropic structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs), and the schema must meet Anthropic's restrictions.
 
 Schemas are written in [Picoschema](https://google.github.io/dotprompt/reference/picoschema/), Dotprompt's compact schema notation:
 
@@ -176,7 +202,7 @@ What is in this image? {{media url=photo}}
 echo '{"photo": "vacation.jpg"}' | dotprompt-cli describe.prompt
 ```
 
-Local file paths (relative to the working directory, `~/` expands to your home directory) are embedded as base64 and shaped by MIME type: images as `image_url` parts, audio as `input_audio`, and everything else (e.g. PDFs) as `file` attachments. `http(s)://` URLs are passed through as `image_url` for the server to fetch. Whether a given type actually works depends on the server and model — vision-only backends will reject audio and file parts. `--dry-run` truncates embedded base64 payloads for readability while preserving text and remote URLs.
+Local file paths (relative to the working directory, `~/` expands to your home directory) are embedded as base64 and shaped by MIME type. For the OpenAI-compatible APIs, the CLI sends image, audio, and file parts. For native Messages, it sends JPEG, PNG, GIF, and WebP as image blocks and PDFs as document blocks. It rejects other MIME types and media in system messages. For all APIs the CLI passes `http(s)://` URLs as images for the server to fetch. Whether a given type works depends on the server and model. `--dry-run` truncates embedded base64 payloads for readability while preserving text and remote URLs.
 
 ## Command line
 

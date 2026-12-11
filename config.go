@@ -12,6 +12,7 @@ import (
 const (
 	apiChatCompletions = "chat_completions"
 	apiResponses       = "responses"
+	apiMessages        = "messages"
 )
 
 // ProviderConfig describes how to reach one model endpoint.
@@ -99,8 +100,8 @@ func (c *Config) ResolveEndpoint(modelRef string) (*Endpoint, error) {
 	if pc.API == "" {
 		pc.API = apiChatCompletions
 	}
-	if pc.API != apiChatCompletions && pc.API != apiResponses {
-		return nil, fmt.Errorf("provider %q has unsupported api %q (want chat_completions or responses)", provider, pc.API)
+	if pc.API != apiChatCompletions && pc.API != apiResponses && pc.API != apiMessages {
+		return nil, fmt.Errorf("provider %q has unsupported api %q (want chat_completions, responses, or messages)", provider, pc.API)
 	}
 	if pc.APIKey == "" && pc.APIKeyEnv != "" {
 		pc.APIKey = os.Getenv(pc.APIKeyEnv)
