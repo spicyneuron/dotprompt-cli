@@ -35,7 +35,7 @@ type Config struct {
 // builtinProviders are usable without any config file, given the API key env var.
 var builtinProviders = map[string]ProviderConfig{
 	"openai":    {API: apiResponses, BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY"},
-	"anthropic": {BaseURL: "https://api.anthropic.com/v1", APIKeyEnv: "ANTHROPIC_API_KEY"},
+	"anthropic": {API: apiMessages, BaseURL: "https://api.anthropic.com/v1", APIKeyEnv: "ANTHROPIC_API_KEY"},
 }
 
 // DefaultConfigPath honors $XDG_CONFIG_HOME and falls back to ~/.config.

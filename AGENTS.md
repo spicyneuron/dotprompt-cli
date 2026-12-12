@@ -10,7 +10,7 @@ One flat `main` package, with a test file beside each source file.
 - `prompt.go`: frontmatter parsing and Handlebars rendering into messages, including the `role`, `json`, and `media` helpers.
 - `picoschema.go`: Picoschema to JSON Schema conversion.
 - `config.go`: `config.yaml` loading and `provider/model` resolution. `openai` and `anthropic` are built in.
-- `client.go`: Chat Completions and Responses requests, streaming, media parts, and metrics.
+- `client.go`: Chat Completions, Responses, and Anthropic Messages requests, streaming, media parts, and metrics.
 
 ## Working here
 

@@ -12,12 +12,12 @@ func TestResolveEndpoint(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "anthropic-test")
 	t.Setenv("MY_KEY", "custom-key")
 	cfg := &Config{Providers: map[string]ProviderConfig{
-		"home":   {BaseURL: "https://home:9999/v1", APIKey: "static"},
-		"envkey": {BaseURL: "https://x/v1", APIKeyEnv: "MY_KEY"},
-		"nourl":  {APIKey: "k"},
-		"badapi": {API: "unknown", BaseURL: "https://x/v1"},
-		"openai": {BaseURL: "https://proxy/v1", APIKey: "override"},
-		"claude": {API: "messages", BaseURL: "https://api.anthropic.com/v1", APIKeyEnv: "ANTHROPIC_API_KEY"},
+		"home":      {BaseURL: "https://home:9999/v1", APIKey: "static"},
+		"envkey":    {BaseURL: "https://x/v1", APIKeyEnv: "MY_KEY"},
+		"nourl":     {APIKey: "k"},
+		"badapi":    {API: "unknown", BaseURL: "https://x/v1"},
+		"openai":    {BaseURL: "https://proxy/v1", APIKey: "override"},
+		"anthropic": {API: apiChatCompletions, BaseURL: "https://api.anthropic.com/v1", APIKeyEnv: "ANTHROPIC_API_KEY"},
 	}}
 
 	tests := []struct {
@@ -30,19 +30,11 @@ func TestResolveEndpoint(t *testing.T) {
 		wantErr  string
 	}{
 		{
-			name:     "builtin provider with env key",
+			name:     "explicit api overrides builtin default",
 			modelRef: "anthropic/claude-sonnet",
 			wantBase: "https://api.anthropic.com/v1",
 			wantKey:  "anthropic-test",
 			wantName: "claude-sonnet",
-		},
-		{
-			name:     "native Messages API",
-			modelRef: "claude/claude-sonnet",
-			wantBase: "https://api.anthropic.com/v1",
-			wantKey:  "anthropic-test",
-			wantName: "claude-sonnet",
-			wantAPI:  "messages",
 		},
 		{
 			name:     "user provider",
@@ -109,12 +101,17 @@ func TestResolveEndpoint(t *testing.T) {
 		})
 	}
 
-	ep, err := (&Config{}).ResolveEndpoint("openai/gpt-5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ep.API != apiResponses {
-		t.Errorf("built-in OpenAI api = %q, want %q", ep.API, apiResponses)
+	for ref, want := range map[string]string{"openai/gpt-5": apiResponses, "anthropic/claude-sonnet": apiMessages} {
+		ep, err := (&Config{}).ResolveEndpoint(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ep.API != want {
+			t.Errorf("built-in %s api = %q, want %q", ref, ep.API, want)
+		}
+		if ep.APIKey == "" {
+			t.Errorf("built-in %s has no api key from env", ref)
+		}
 	}
 }
 
