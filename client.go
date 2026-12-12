@@ -180,10 +180,6 @@ func mediaPart(ref, api string) (map[string]any, error) {
 	if strings.Contains(ref, "://") {
 		switch api {
 		case apiMessages:
-			scheme, _, _ := strings.Cut(ref, "://")
-			if !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https") {
-				return nil, fmt.Errorf("Messages API media URLs must use HTTP or HTTPS")
-			}
 			return map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": ref}}, nil
 		case apiResponses:
 			return map[string]any{"type": "input_image", "image_url": ref}, nil
@@ -403,22 +399,6 @@ type messagesUsage struct {
 	CacheReadInput     *int `json:"cache_read_input_tokens"`
 }
 
-// Anthropic reports cumulative values at message_delta, but may omit fields.
-func (u *messagesUsage) merge(delta messagesUsage) {
-	if delta.InputTokens != nil {
-		u.InputTokens = delta.InputTokens
-	}
-	if delta.OutputTokens != nil {
-		u.OutputTokens = delta.OutputTokens
-	}
-	if delta.CacheCreationInput != nil {
-		u.CacheCreationInput = delta.CacheCreationInput
-	}
-	if delta.CacheReadInput != nil {
-		u.CacheReadInput = delta.CacheReadInput
-	}
-}
-
 func (u messagesUsage) apiUsage() *apiUsage {
 	promptTokens := u.InputTokens
 	if promptTokens != nil {
@@ -448,9 +428,6 @@ type messagesResponse struct {
 	Content    []messagesTextBlock `json:"content"`
 	StopReason string              `json:"stop_reason"`
 	Usage      messagesUsage       `json:"usage"`
-	Error      *struct {
-		Message string `json:"message"`
-	} `json:"error"`
 }
 
 type messagesStreamEvent struct {
@@ -603,9 +580,6 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 		if err := json.Unmarshal(raw, &parsed); err != nil {
 			return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
 		}
-		if parsed.Error != nil {
-			return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, parsed.Error.Message)
-		}
 		var text strings.Builder
 		hasText := false
 		for _, block := range parsed.Content {
@@ -735,7 +709,9 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 
 		var content string
 		if api == apiMessages {
-			var event messagesStreamEvent
+			// message_delta usage is cumulative but may omit fields, so decode
+			// it over the usage seen so far.
+			event := messagesStreamEvent{Usage: native.Usage}
 			if err := json.Unmarshal([]byte(data), &event); err != nil {
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
@@ -752,7 +728,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			case "message_start":
 				native = event.Message
 			case "message_delta":
-				native.Usage.merge(event.Usage)
+				native.Usage = event.Usage
 				if event.Delta.StopReason != "" {
 					native.StopReason = event.Delta.StopReason
 				}
