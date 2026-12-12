@@ -127,7 +127,16 @@ The built-in `openai` provider uses `POST /v1/responses`, and the built-in `anth
 
 ### Anthropic Messages API
 
-Messages requests authenticate with `x-api-key` and send `anthropic-version: 2023-06-01`. The CLI does not follow redirects for them. To reach Claude through Anthropic's [OpenAI-compatible endpoint](https://docs.anthropic.com/en/api/openai-sdk) instead, override the provider:
+Messages requests authenticate with `x-api-key` and send `anthropic-version: 2023-06-01`. The CLI does not follow redirects for them. Each prompt must set a token limit in its frontmatter:
+
+```yaml
+config:
+  max_tokens: 1024
+```
+
+The CLI sends all `system` messages as top-level text blocks in prompt order, and only `user` and `assistant` messages go into the conversation. It supports buffered and streaming text replies with token usage, and reports a refusal, truncated response, or interrupted stream as a failed turn. Tool calling is not supported.
+
+To reach Claude through Anthropic's [OpenAI-compatible endpoint](https://docs.anthropic.com/en/api/openai-sdk) instead, override the provider:
 
 ```yaml
 providers:
@@ -136,15 +145,6 @@ providers:
     base_url: https://api.anthropic.com/v1
     api_key_env: ANTHROPIC_API_KEY
 ```
-
-Set the required token limit in the prompt frontmatter:
-
-```yaml
-config:
-  max_tokens: 1024
-```
-
-The CLI sends all `system` messages as top-level text blocks in prompt order. Only `user` and `assistant` messages go into the conversation. Messages supports buffered and streaming text replies with token usage. It reports a refusal, truncated response, or interrupted stream as a failed turn. Tool calling is not supported.
 
 ## Prompt files
 
