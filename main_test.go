@@ -142,11 +142,12 @@ func TestRunChatJSON(t *testing.T) {
 		Metrics            map[string]any
 	}
 	for _, tc := range []struct {
-		name   string
-		single bool
-		stream bool
-		fail   bool
-		want   []record
+		name        string
+		single      bool
+		stream      bool
+		invalid     bool
+		interrupted bool
+		want        []record
 	}{
 		{name: "single turn", single: true, want: []record{{Type: "completed", Turn: 1, Text: firstText}}},
 		{name: "multiple turns", want: []record{
@@ -159,10 +160,14 @@ func TestRunChatJSON(t *testing.T) {
 			{Type: "delta", Turn: 2, Text: "Line two"},
 			{Type: "completed", Turn: 2, Text: "Line one\nLine two"},
 		}},
-		{name: "invalid final response", stream: true, fail: true, want: []record{
+		{name: "invalid final response", stream: true, invalid: true, want: []record{
 			{Type: "completed", Turn: 1, Text: firstText},
 			{Type: "delta", Turn: 2, Text: "Line one\n"},
 			{Type: "delta", Turn: 2, Text: "Line two"},
+		}},
+		{name: "interrupted final stream", stream: true, interrupted: true, want: []record{
+			{Type: "completed", Turn: 1, Text: firstText},
+			{Type: "delta", Turn: 2, Text: "Line one\n"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -188,7 +193,11 @@ func TestRunChatJSON(t *testing.T) {
 						t.Error("JSON stream did not request usage")
 					}
 					w.Header().Set("Content-Type", "text/event-stream")
-					io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Line one\\n\"}}]}\n\n")
+					io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Line one\\n\"},\"finish_reason\":null}]}\n\n")
+					if tc.interrupted {
+						io.WriteString(w, "data: {\"choices\":[{\"index\":1,\"finish_reason\":\"stop\"}]}\n\n")
+						return
+					}
 					io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Line two\"}}]}\n\n")
 					io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n")
 					return
@@ -207,7 +216,7 @@ func TestRunChatJSON(t *testing.T) {
 			paths := []string{writePrompt(t, "Write a draft.")}
 			if !tc.single {
 				followUp := "{{history}}\nRevise it."
-				if tc.fail {
+				if tc.invalid {
 					followUp = "---\noutput:\n  schema: {draft: boolean}\n---\n" + followUp
 				}
 				paths = append(paths, writePrompt(t, followUp))
@@ -218,9 +227,16 @@ func TestRunChatJSON(t *testing.T) {
 			var out bytes.Buffer
 			opts := &options{promptPaths: paths, jsonOutput: true, stream: tc.stream}
 			err := runChat(opts, cfg, "", nil, &out)
-			if tc.fail {
-				if err == nil || !strings.Contains(err.Error(), "output is not valid JSON") {
-					t.Fatalf("error = %v, want invalid output after the stream", err)
+			var wantErr string
+			switch {
+			case tc.invalid:
+				wantErr = "output is not valid JSON"
+			case tc.interrupted:
+				wantErr = "stream ended before [DONE] or a finish reason"
+			}
+			if wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), wantErr) {
+					t.Fatalf("error = %v, want it to contain %q", err, wantErr)
 				}
 			} else if err != nil {
 				t.Fatal(err)

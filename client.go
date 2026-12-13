@@ -310,6 +310,7 @@ type chatResponse struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
+		Index   int `json:"index"`
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
@@ -324,7 +325,9 @@ type streamResponse struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
-		Delta struct {
+		Index        int    `json:"index"`
+		FinishReason string `json:"finish_reason"`
+		Delta        struct {
 			Content string `json:"content"`
 		} `json:"delta"`
 	} `json:"choices"`
@@ -642,13 +645,15 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 
 	var parsed chatResponse
 	json.Unmarshal(raw, &parsed) // best effort; failures surface as errors below
-	if len(parsed.Choices) == 0 {
-		return ExecutionResult{}, fmt.Errorf("%s: response contained no choices", ep.Provider)
+	for _, choice := range parsed.Choices {
+		if choice.Index == 0 {
+			return ExecutionResult{
+				Text:    choice.Message.Content,
+				Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage, elapsed, nil),
+			}, nil
+		}
 	}
-	return ExecutionResult{
-		Text:    parsed.Choices[0].Message.Content,
-		Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage, elapsed, nil),
-	}, nil
+	return ExecutionResult{}, fmt.Errorf("%s: response contained no choices at index 0", ep.Provider)
 }
 
 func enableStreaming(ep *Endpoint, body map[string]any, includeUsage bool) map[string]any {
@@ -701,6 +706,9 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
+			if api == apiChatCompletions {
+				responseCompleted = true
+			}
 			break
 		}
 		if data == "" {
@@ -798,7 +806,11 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 				usage = chunk.Usage
 			}
 			for _, choice := range chunk.Choices {
-				content += choice.Delta.Content
+				if choice.Index == 0 {
+					content = choice.Delta.Content
+					responseCompleted = responseCompleted || choice.FinishReason != ""
+					break
+				}
 			}
 		}
 		if content == "" {
@@ -831,6 +843,8 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		if refusal.Len() > 0 {
 			return ExecutionResult{}, fmt.Errorf("%s: model refused: %s", ep.Provider, refusal.String())
 		}
+	} else if !responseCompleted {
+		return ExecutionResult{}, fmt.Errorf("%s: stream ended before [DONE] or a finish reason", ep.Provider)
 	}
 	elapsed := time.Since(started)
 	return ExecutionResult{

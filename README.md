@@ -260,3 +260,7 @@ measured when streaming.
 If a turn fails, any records already emitted stay on stdout. The CLI does not
 emit a `completed` record for that turn, reports the error on stderr, and exits
 nonzero. `--dry-run` still prints the request preview instead of turn records.
+
+Chat Completions uses choice index `0` for both buffered and streamed replies.
+If a Chat Completions stream ends without `[DONE]` or a finish reason for that
+choice, the turn fails and any deltas already emitted remain on stdout.

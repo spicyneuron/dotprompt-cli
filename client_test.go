@@ -610,7 +610,10 @@ func TestExecute(t *testing.T) {
 		w.Write([]byte(`{
 			"id":"chatcmpl-test",
 			"model":"utility",
-			"choices":[{"message":{"role":"assistant","content":"pong"}}],
+			"choices":[
+				{"index":1,"message":{"role":"assistant","content":"other"}},
+				{"index":0,"message":{"role":"assistant","content":"pong"}}
+			],
 			"usage":{
 				"prompt_tokens":2,
 				"completion_tokens":1,
@@ -798,10 +801,10 @@ func TestExecuteStream(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, "data: {\"id\":\"chatcmpl-stream\",\"model\":\"utility\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n")
-		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n")
-		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n")
+		io.WriteString(w, "data: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"ot\"}},{\"index\":0,\"delta\":{\"content\":\"hel\"}}]}\n\n")
+		io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"}},{\"index\":1,\"delta\":{\"content\":\"her\"}}]}\n\n")
+		io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}\n\n")
 		io.WriteString(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6,\"prompt_tokens_details\":{\"cached_tokens\":2},\"completion_tokens_details\":{\"reasoning_tokens\":1},\"cost\":0}}\n\n")
-		io.WriteString(w, "data: [DONE]\n\n")
 	}))
 	defer server.Close()
 
