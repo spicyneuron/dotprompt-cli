@@ -23,6 +23,7 @@ type ProviderConfig struct {
 	APIKeyEnv          string            `yaml:"api_key_env"`
 	Headers            map[string]string `yaml:"headers"`
 	InsecureSkipVerify bool              `yaml:"insecure_skip_verify"`
+	ReplayFields       []string          `yaml:"replay_fields"`
 }
 
 // Config is the user-level configuration file
@@ -102,6 +103,14 @@ func (c *Config) ResolveEndpoint(modelRef string) (*Endpoint, error) {
 	}
 	if pc.API != apiChatCompletions && pc.API != apiResponses && pc.API != apiMessages {
 		return nil, fmt.Errorf("provider %q has unsupported api %q (want chat_completions, responses, or messages)", provider, pc.API)
+	}
+	if pc.API == apiChatCompletions {
+		for _, field := range pc.ReplayFields {
+			switch field {
+			case "", "role", "content":
+				return nil, fmt.Errorf("provider %q has invalid replay_fields entry %q", provider, field)
+			}
+		}
 	}
 	if pc.APIKey == "" && pc.APIKeyEnv != "" {
 		pc.APIKey = os.Getenv(pc.APIKeyEnv)

@@ -390,7 +390,7 @@ func runTurn(opts *options, cfg *Config, configPath string, index int, stdin io.
 		}
 	}
 	if !final {
-		*history = append(messages, Message{Role: "assistant", Content: result.Text})
+		*history = append(messages, result.historyMessage())
 	}
 	if encoder != nil {
 		return encoder.Encode(turnEvent{

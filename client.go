@@ -57,7 +57,11 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		wireMessages = append(wireMessages, map[string]any{"role": m.Role, "content": content})
+		wire := map[string]any{"role": m.Role, "content": content}
+		if api == apiChatCompletions && m.replay != nil {
+			m.replay.write(ep, wire)
+		}
+		wireMessages = append(wireMessages, wire)
 	}
 	body := map[string]any{
 		"model": ep.Model,
@@ -298,6 +302,11 @@ type Metrics struct {
 type ExecutionResult struct {
 	Text    string
 	Metrics Metrics
+	replay  *chatReplay
+}
+
+func (r ExecutionResult) historyMessage() Message {
+	return Message{Role: "assistant", Content: r.Text, replay: r.replay}
 }
 
 type chatReply struct {
@@ -322,9 +331,9 @@ type chatResponse struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
-		Index        int       `json:"index"`
-		FinishReason string    `json:"finish_reason"`
-		Message      chatReply `json:"message"`
+		Index        int             `json:"index"`
+		FinishReason string          `json:"finish_reason"`
+		Message      json.RawMessage `json:"message"`
 	} `json:"choices"`
 	Usage *apiUsage `json:"usage"`
 	Error *struct {
@@ -336,9 +345,9 @@ type streamResponse struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
-		Index        int       `json:"index"`
-		FinishReason string    `json:"finish_reason"`
-		Delta        chatReply `json:"delta"`
+		Index        int             `json:"index"`
+		FinishReason string          `json:"finish_reason"`
+		Delta        json.RawMessage `json:"delta"`
 	} `json:"choices"`
 	Usage *apiUsage `json:"usage"`
 	Error *struct {
@@ -675,12 +684,21 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 	}
 	for _, choice := range parsed.Choices {
 		if choice.Index == 0 {
-			if err := chatOutcome(ep.Provider, choice.FinishReason, choice.Message); err != nil {
+			var reply chatReply
+			if len(choice.Message) != 0 {
+				if err := json.Unmarshal(choice.Message, &reply); err != nil {
+					return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
+				}
+			}
+			if err := chatOutcome(ep.Provider, choice.FinishReason, reply); err != nil {
 				return ExecutionResult{}, err
 			}
+			var replay replayDeltas
+			replay.read(ep, choice.Message)
 			return ExecutionResult{
-				Text:    choice.Message.Content,
+				Text:    reply.Content,
 				Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage, elapsed, nil),
+				replay:  replay.complete(ep),
 			}, nil
 		}
 	}
@@ -723,6 +741,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	var ttft *time.Duration
 	var refusal strings.Builder
 	var native messagesResponse
+	var replay replayDeltas
 	hasText := false
 	responseCompleted := false
 	api := ep.api()
@@ -858,8 +877,15 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			}
 			for _, choice := range chunk.Choices {
 				if choice.Index == 0 {
-					content = choice.Delta.Content
-					outcome = chatOutcome(ep.Provider, choice.FinishReason, choice.Delta)
+					var reply chatReply
+					if len(choice.Delta) != 0 {
+						if err := json.Unmarshal(choice.Delta, &reply); err != nil {
+							return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
+						}
+					}
+					replay.read(ep, choice.Delta)
+					content = reply.Content
+					outcome = chatOutcome(ep.Provider, choice.FinishReason, reply)
 					responseCompleted = responseCompleted || choice.FinishReason != ""
 					break
 				}
@@ -904,5 +930,6 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	return ExecutionResult{
 		Text:    text.String(),
 		Metrics: executionMetrics(id, model, usage, elapsed, ttft),
+		replay:  replay.complete(ep),
 	}, nil
 }
