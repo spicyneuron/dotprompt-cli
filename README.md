@@ -170,7 +170,7 @@ The CLI rejects `config.model`, `config.messages`, `config.input`, and `config.s
 
 ### Input and output schemas
 
-`input.schema` validates merged input variables before rendering; a mismatch fails with a non-zero exit. `output.schema` implies JSON output and is sent as the protocol's JSON Schema response format. Whether and how strictly it constrains generation depends on the server. The response is also validated locally after the fact, and a mismatch fails the turn with a non-zero exit. A buffered reply that fails isn't printed. A streamed reply is already on stdout by then and stays there.
+`input.schema` validates merged input variables before rendering; a mismatch fails with a non-zero exit. `output.schema` implies JSON output and is sent as the protocol's JSON Schema response format. Whether and how strictly it constrains generation depends on the server. The response is also validated locally after the fact, and a mismatch fails the turn with a non-zero exit. A buffered reply that fails validation isn't printed. A streamed reply is already on stdout by then and stays there.
 
 Messages requires `output.schema` when using `output.format: json`. The CLI sends the schema as `output_config.format` without rewriting it. The selected model must support [Anthropic structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs), and the schema must meet Anthropic's restrictions.
 
