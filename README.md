@@ -227,7 +227,7 @@ Template variables are merged in precedence order (lowest to highest):
 2. `--data file.json`
 3. stdin
 
-Piped stdin that is a JSON object is merged as variables. Any other piped text is available to the template as `{{stdin}}`:
+`--data` requires a JSON object. Piped stdin that is a JSON object is merged as variables. Any other piped text, including `null`, is available to the template as `{{stdin}}`:
 
 ```sh
 cat notes.txt | dotprompt-cli summarize.prompt
