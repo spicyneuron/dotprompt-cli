@@ -279,6 +279,31 @@ func TestRunChatJSON(t *testing.T) {
 	}
 }
 
+func TestRunChatRejectsInvalidOutputSchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("invalid output schema reached the provider")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	cfg := &Config{DefaultModel: "local/test", Providers: map[string]ProviderConfig{
+		"local": {BaseURL: server.URL},
+	}}
+	path := writePrompt(t, "---\noutput:\n  schema: {type: object, required: true}\n---\nReply as JSON.")
+	for _, mode := range []string{"dry run", "live"} {
+		t.Run(mode, func(t *testing.T) {
+			var out bytes.Buffer
+			opts := &options{promptPaths: []string{path}, dryRun: mode == "dry run"}
+			err := runChat(opts, cfg, "", nil, &out)
+			if err == nil || !strings.Contains(err.Error(), "output schema:") {
+				t.Errorf("error = %v, want an output schema error", err)
+			}
+			if out.Len() != 0 {
+				t.Errorf("unexpected output: %s", &out)
+			}
+		})
+	}
+}
+
 func TestCollectInput(t *testing.T) {
 	prompt := &Prompt{}
 	prompt.Frontmatter.Input.Default = map[string]any{"style": "concise", "lang": "en"}

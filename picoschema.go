@@ -79,6 +79,9 @@ func parsePicoObject(fields map[string]any) (map[string]any, error) {
 		if name == "" {
 			return nil, fmt.Errorf("picoschema: invalid field name %q", key)
 		}
+		if _, exists := properties[name]; exists {
+			return nil, fmt.Errorf("picoschema: duplicate field %q", name)
+		}
 
 		var prop map[string]any
 		var err error

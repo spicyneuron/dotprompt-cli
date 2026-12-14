@@ -8,6 +8,8 @@ import (
 	"os"
 	"runtime/debug"
 	"strings"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 const usage = `Usage: dotprompt-cli [flags] <file.prompt> [follow-up.prompt ...]
@@ -233,6 +235,13 @@ func runTurn(opts *options, cfg *Config, configPath string, index int, stdin io.
 	if err != nil {
 		return err
 	}
+	var outputSchema *jsonschema.Schema
+	if schema := prompt.Frontmatter.Output.Schema; schema != nil {
+		outputSchema, err = compileSchema(schema, "output")
+		if err != nil {
+			return err
+		}
+	}
 	modelRef := opts.model
 	if modelRef == "" {
 		modelRef = prompt.Frontmatter.Model
@@ -339,12 +348,12 @@ func runTurn(opts *options, cfg *Config, configPath string, index int, stdin io.
 	if err != nil {
 		return err
 	}
-	if schema := prompt.Frontmatter.Output.Schema; schema != nil {
+	if outputSchema != nil {
 		var parsed any
 		if err := json.Unmarshal([]byte(result.Text), &parsed); err != nil {
 			return fmt.Errorf("output is not valid JSON: %w", err)
 		}
-		if err := ValidateSchema(schema, parsed, "output"); err != nil {
+		if err := validateInstance(outputSchema, parsed, "output"); err != nil {
 			return err
 		}
 	}

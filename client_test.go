@@ -317,6 +317,16 @@ func TestBuildRequestOutputSchema(t *testing.T) {
 func TestBuildRequestOutputConfig(t *testing.T) {
 	schema := map[string]any{"type": "object"}
 
+	t.Run("rejects text with a schema", func(t *testing.T) {
+		p := &Prompt{}
+		p.Frontmatter.Output.Format = "text"
+		p.Frontmatter.Output.Schema = schema
+		_, err := BuildRequest(p, &Endpoint{Model: "m"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "output.format: text cannot be used with output.schema") {
+			t.Fatalf("got err %v", err)
+		}
+	})
+
 	t.Run("rejects native format collisions", func(t *testing.T) {
 		tests := []struct {
 			name   string

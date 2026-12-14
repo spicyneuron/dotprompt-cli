@@ -166,6 +166,8 @@ properties:
 		{name: "unsupported scalar type", schema: `text`, wantErr: "unsupported type"},
 		{name: "unsupported annotation", schema: `field(map): string`, wantErr: "unsupported annotation"},
 		{name: "enum without list", schema: `status(enum): string`, wantErr: "needs a list"},
+		{name: "duplicate normalized field", schema: `{tag: string, "tag?": number}`, wantErr: `duplicate field "tag"`},
+		{name: "duplicate annotated field", schema: `{tag: string, tag(array): string}`, wantErr: `duplicate field "tag"`},
 		{name: "non-string non-map value", schema: `42`, wantErr: "expected type name or field map"},
 	}
 	for _, tt := range tests {
