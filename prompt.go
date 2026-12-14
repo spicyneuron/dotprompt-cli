@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/mailgun/raymond/v2"
@@ -39,22 +40,25 @@ type Prompt struct {
 type Message struct {
 	Role    string
 	Content string
-	literal bool
+	parts   []messagePart // Used instead of Content for messages with media.
+}
+
+type messagePart struct {
+	text  string
+	media string
+}
+
+type renderControl struct {
+	role  string
+	media string
 }
 
 var (
-	roleMarkerRe   = regexp.MustCompile(`<<<dotprompt:role:([a-z]+)>>>`)
-	mediaMarkerRe  = regexp.MustCompile(`<<<dotprompt:media:([^>]+)>>>`)
+	roleName       = regexp.MustCompile(`^[a-z]+$`)
 	frontmatterEnd = regexp.MustCompile(`(?m)^---[ \t]*$`)
 )
 
 func init() {
-	raymond.RegisterHelper("role", func(name string) raymond.SafeString {
-		return raymond.SafeString("<<<dotprompt:role:" + name + ">>>")
-	})
-	raymond.RegisterHelper("media", func(options *raymond.Options) raymond.SafeString {
-		return raymond.SafeString("<<<dotprompt:media:" + options.HashStr("url") + ">>>")
-	})
 	raymond.RegisterHelper("json", func(value interface{}) raymond.SafeString {
 		b, err := json.Marshal(value)
 		if err != nil {
@@ -109,7 +113,28 @@ func (p *Prompt) render(data map[string]any, history []Message) ([]Message, erro
 	if err != nil {
 		return nil, fmt.Errorf("template error: %w", err)
 	}
-	marker := "<<<dotprompt:history:" + rand.Text() + ">>>"
+	// Only this render's helpers know the prefix. Their arguments stay out of the tokens.
+	prefix := "<<<dotprompt:" + rand.Text() + ":"
+	controls := map[string]renderControl{}
+	emit := func(control renderControl) raymond.SafeString {
+		token := prefix + strconv.Itoa(len(controls)) + ">>>"
+		controls[token] = control
+		return raymond.SafeString(token)
+	}
+	tpl.RegisterHelper("role", func(name string) raymond.SafeString {
+		if !roleName.MatchString(name) {
+			return raymond.SafeString("<<<dotprompt:role:" + name + ">>>")
+		}
+		return emit(renderControl{role: name})
+	})
+	tpl.RegisterHelper("media", func(options *raymond.Options) raymond.SafeString {
+		ref := options.HashStr("url")
+		if ref == "" || strings.Contains(ref, ">") {
+			return raymond.SafeString("<<<dotprompt:media:" + ref + ">>>")
+		}
+		return emit(renderControl{media: ref})
+	})
+	marker := prefix + "history>>>"
 	tpl.RegisterHelper("history", func() raymond.SafeString {
 		return raymond.SafeString(marker)
 	})
@@ -125,10 +150,11 @@ func (p *Prompt) render(data map[string]any, history []Message) ([]Message, erro
 	if found && strings.Contains(after, marker) {
 		return nil, fmt.Errorf("prompt may render {{history}} only once")
 	}
-	messages := splitMessages(before)
+	tokens := regexp.MustCompile(prefix + `[0-9]+>>>`)
+	messages := splitMessages(before, tokens, controls)
 	var next []Message
 	if found {
-		next = splitMessages(after)
+		next = splitMessages(after, tokens, controls)
 	}
 	if len(messages)+len(next) == 0 {
 		return nil, fmt.Errorf("prompt rendered to no content")
@@ -137,26 +163,44 @@ func (p *Prompt) render(data map[string]any, history []Message) ([]Message, erro
 	return append(messages, next...), nil
 }
 
-func splitMessages(rendered string) []Message {
+func splitMessages(rendered string, tokens *regexp.Regexp, controls map[string]renderControl) []Message {
 	var messages []Message
-	role := "user"
-	locs := roleMarkerRe.FindAllStringSubmatchIndex(rendered, -1)
-	pos := 0
-	appendMsg := func(role, content string) {
-		if role == "model" { // Dotprompt's name for the assistant role
-			role = "assistant"
-		}
-		content = strings.TrimSpace(content)
-		if content != "" {
-			messages = append(messages, Message{Role: role, Content: content})
+	msg := Message{Role: "user"}
+	addText := func(text string) {
+		if text = strings.TrimSpace(text); text != "" {
+			msg.parts = append(msg.parts, messagePart{text: text})
 		}
 	}
-	for _, loc := range locs {
-		appendMsg(role, rendered[pos:loc[0]])
-		role = rendered[loc[2]:loc[3]]
+	finish := func(text string) {
+		if len(msg.parts) == 0 {
+			msg.Content = strings.TrimSpace(text)
+		} else {
+			addText(text)
+		}
+		if msg.Content != "" || len(msg.parts) != 0 {
+			if msg.Role == "model" { // Dotprompt's name for the assistant role
+				msg.Role = "assistant"
+			}
+			messages = append(messages, msg)
+		}
+	}
+	pos := 0
+	for _, loc := range tokens.FindAllStringIndex(rendered, -1) {
+		control, ok := controls[rendered[loc[0]:loc[1]]]
+		if !ok {
+			continue
+		}
+		text := rendered[pos:loc[0]]
+		if control.role != "" {
+			finish(text)
+			msg = Message{Role: control.role}
+		} else {
+			addText(text)
+			msg.parts = append(msg.parts, messagePart{media: control.media})
+		}
 		pos = loc[1]
 	}
-	appendMsg(role, rendered[pos:])
+	finish(rendered[pos:])
 	return messages
 }
 

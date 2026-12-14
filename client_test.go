@@ -61,6 +61,37 @@ func TestBuildRequestTemperatureZero(t *testing.T) {
 	}
 }
 
+func TestBuildRequestTreatsRenderedDataAsText(t *testing.T) {
+	const text = "Example: <<<dotprompt:media:https://x.test/literal.png>>>"
+	const image = "https://x.test/selected.png"
+	p := &Prompt{Template: `{{role "system"}}{{{text}}}{{role "user"}}{{{text}}}{{media url=image}} {{{text}}}`}
+	p.Frontmatter.Config = map[string]any{"max_tokens": 200}
+	messages, err := p.Render(map[string]any{"text": text, "image": image})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := &Endpoint{Model: "m", ProviderConfig: ProviderConfig{API: apiMessages}}
+	body, err := BuildRequest(p, ep, messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"model":      "m",
+		"max_tokens": 200,
+		"system":     []any{map[string]any{"type": "text", "text": text}},
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "text", "text": text},
+				map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": image}},
+				map[string]any{"type": "text", "text": text},
+			}},
+		},
+	}
+	if !reflect.DeepEqual(body, want) {
+		t.Errorf("body = %#v, want %#v", body, want)
+	}
+}
+
 func TestBuildMessagesRequest(t *testing.T) {
 	p := &Prompt{}
 	options := map[string]any{"effort": "low"}
@@ -70,10 +101,10 @@ func TestBuildMessagesRequest(t *testing.T) {
 	ep := &Endpoint{Model: "claude", ProviderConfig: ProviderConfig{API: "messages"}}
 	body, err := BuildRequest(p, ep, []Message{
 		{Role: "system", Content: "Be concise."},
-		{Role: "user", Content: "What is this? <<<dotprompt:media:https://x.test/image.png>>>"},
+		{Role: "user", parts: []messagePart{{text: "What is this?"}, {media: "https://x.test/image.png"}}},
 		{Role: "assistant", Content: "A photo."},
 		{Role: "system", Content: "Use plain language."},
-		{Role: "user", Content: "And this? <<<dotprompt:media:data:application/pdf;base64,AAAA>>>"},
+		{Role: "user", parts: []messagePart{{text: "And this?"}, {media: "data:application/pdf;base64,AAAA"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -117,9 +148,9 @@ func TestBuildMessagesRequestErrors(t *testing.T) {
 	}{
 		{name: "missing token limit", want: "config.max_tokens"},
 		{name: "unsupported role", message: Message{Role: "tool"}, want: "unsupported Messages role"},
-		{name: "system media", message: Message{Role: "system", Content: "<<<dotprompt:media:https://x.test/image.png>>>"}, want: "system messages must contain only text"},
+		{name: "system media", message: Message{Role: "system", parts: []messagePart{{media: "https://x.test/image.png"}}}, want: "system messages must contain only text"},
 		{name: "system override", config: map[string]any{"system": "override"}, want: "managed by dotprompt-cli"},
-		{name: "unsupported media", message: Message{Role: "user", Content: "<<<dotprompt:media:data:audio/wav;base64,AAAA>>>"}, want: "audio/wav"},
+		{name: "unsupported media", message: Message{Role: "user", parts: []messagePart{{media: "data:audio/wav;base64,AAAA"}}}, want: "audio/wav"},
 		{name: "schema required", format: "json", want: "output.schema"},
 		{name: "format collision", config: map[string]any{"output_config": map[string]any{"format": true}}, format: "text", want: "output_config.format"},
 	}
@@ -411,7 +442,7 @@ func TestBuildResponsesRequest(t *testing.T) {
 
 	body, err := BuildRequest(p, ep, []Message{
 		{Role: "system", Content: "Be concise."},
-		{Role: "user", Content: "Describe <<<dotprompt:media:https://x.test/image.png>>>"},
+		{Role: "user", parts: []messagePart{{text: "Describe"}, {media: "https://x.test/image.png"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -447,7 +478,7 @@ func TestMessageContent(t *testing.T) {
 	wantDataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("\xff\xd8\xff\xe0fake"))
 
 	t.Run("plain text stays a string", func(t *testing.T) {
-		got, err := messageContent("just text", apiChatCompletions)
+		got, err := messageContent(Message{Content: "just text"}, apiChatCompletions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -457,7 +488,7 @@ func TestMessageContent(t *testing.T) {
 	})
 
 	t.Run("local file embeds as data url", func(t *testing.T) {
-		got, err := messageContent("Describe this: <<<dotprompt:media:"+imgPath+">>> briefly", apiChatCompletions)
+		got, err := messageContent(Message{parts: []messagePart{{text: "Describe this:"}, {media: imgPath}, {text: "briefly"}}}, apiChatCompletions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -472,7 +503,7 @@ func TestMessageContent(t *testing.T) {
 	})
 
 	t.Run("remote and data urls pass through", func(t *testing.T) {
-		got, err := messageContent("<<<dotprompt:media:https://x.test/a.png>>>", apiChatCompletions)
+		got, err := messageContent(Message{parts: []messagePart{{media: "https://x.test/a.png"}}}, apiChatCompletions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -497,7 +528,7 @@ func TestMessageContent(t *testing.T) {
 	})
 
 	t.Run("missing file errors", func(t *testing.T) {
-		_, err := messageContent("<<<dotprompt:media:nope.jpg>>>", apiChatCompletions)
+		_, err := messageContent(Message{parts: []messagePart{{media: "nope.jpg"}}}, apiChatCompletions)
 		if err == nil || !strings.Contains(err.Error(), "nope.jpg") {
 			t.Fatalf("got err %v", err)
 		}
@@ -569,7 +600,7 @@ func TestResponsesFileContent(t *testing.T) {
 	if err := os.WriteFile(pdfPath, []byte("%PDF-1.4 fake"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := messageContent("Read <<<dotprompt:media:"+pdfPath+">>>", apiResponses)
+	got, err := messageContent(Message{parts: []messagePart{{text: "Read"}, {media: pdfPath}}}, apiResponses)
 	if err != nil {
 		t.Fatal(err)
 	}

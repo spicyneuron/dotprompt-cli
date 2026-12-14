@@ -33,7 +33,7 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 		if api == apiMessages {
 			switch m.Role {
 			case "system":
-				if !m.literal && mediaMarkerRe.MatchString(m.Content) {
+				if len(m.parts) != 0 {
 					return nil, fmt.Errorf("Messages API system messages must contain only text")
 				}
 				system = append(system, map[string]any{"type": "text", "text": m.Content})
@@ -43,13 +43,9 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 				return nil, fmt.Errorf("unsupported Messages role %q (want system, user, or assistant)", m.Role)
 			}
 		}
-		var content any = m.Content
-		if !m.literal {
-			var err error
-			content, err = messageContent(m.Content, api)
-			if err != nil {
-				return nil, err
-			}
+		content, err := messageContent(m, api)
+		if err != nil {
+			return nil, err
 		}
 		wireMessages = append(wireMessages, map[string]any{"role": m.Role, "content": content})
 	}
@@ -144,33 +140,27 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 }
 
 // messageContent returns the wire content for one message: a plain string,
-// or a content-parts array when the message contains {{media}} markers.
-func messageContent(content, api string) (any, error) {
-	locs := mediaMarkerRe.FindAllStringSubmatchIndex(content, -1)
-	if locs == nil {
-		return content, nil
+// or a content-parts array when the renderer produced media parts.
+func messageContent(m Message, api string) (any, error) {
+	if len(m.parts) == 0 {
+		return m.Content, nil
 	}
-	var parts []any
-	addText := func(s string) {
-		if s = strings.TrimSpace(s); s != "" {
-			partType := "text"
-			if api == apiResponses {
-				partType = "input_text"
-			}
-			parts = append(parts, map[string]any{"type": partType, "text": s})
+	textType := "text"
+	if api == apiResponses {
+		textType = "input_text"
+	}
+	parts := make([]any, 0, len(m.parts))
+	for _, part := range m.parts {
+		if part.media == "" {
+			parts = append(parts, map[string]any{"type": textType, "text": part.text})
+			continue
 		}
-	}
-	pos := 0
-	for _, loc := range locs {
-		addText(content[pos:loc[0]])
-		part, err := mediaPart(content[loc[2]:loc[3]], api)
+		media, err := mediaPart(part.media, api)
 		if err != nil {
 			return nil, err
 		}
-		parts = append(parts, part)
-		pos = loc[1]
+		parts = append(parts, media)
 	}
-	addText(content[pos:])
 	return parts, nil
 }
 
