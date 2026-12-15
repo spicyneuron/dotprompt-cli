@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 const usage = `Usage: dotprompt-cli [flags] <file.prompt> [follow-up.prompt ...]
@@ -134,6 +138,45 @@ func parseArgs(args []string) (*options, error) {
 	return opts, nil
 }
 
+func mergeInputObject(data map[string]any, r io.Reader) error {
+	value, err := jsonschema.UnmarshalJSON(r)
+	if err != nil {
+		return fmt.Errorf("expected a JSON object: %w", err)
+	}
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return fmt.Errorf("expected a JSON object")
+	}
+	for key, item := range obj {
+		data[key] = preserveZero(item)
+	}
+	return nil
+}
+
+// Raymond treats json.Number as a string, so keep exact zeros numeric for truth tests.
+func preserveZero(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, item := range v {
+			v[key] = preserveZero(item)
+		}
+	case []any:
+		for i, item := range v {
+			v[i] = preserveZero(item)
+		}
+	case json.Number:
+		mantissa := string(v)
+		if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
+			mantissa = mantissa[:i]
+		}
+		if !strings.ContainsAny(mantissa, "123456789") {
+			zero, _ := strconv.ParseFloat(mantissa, 64)
+			return zero
+		}
+	}
+	return value
+}
+
 // collectInput merges template variables from frontmatter defaults, the
 // --data file, and stdin (nil when not piped), in that precedence order.
 func collectInput(p *Prompt, dataPath string, stdin io.Reader) (map[string]any, error) {
@@ -146,12 +189,8 @@ func collectInput(p *Prompt, dataPath string, stdin io.Reader) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		var fromFile map[string]any
-		if err := json.Unmarshal(raw, &fromFile); err != nil {
-			return nil, fmt.Errorf("%s: expected a JSON object: %w", dataPath, err)
-		}
-		for k, v := range fromFile {
-			data[k] = v
+		if err := mergeInputObject(data, bytes.NewReader(raw)); err != nil {
+			return nil, fmt.Errorf("%s: %w", dataPath, err)
 		}
 	}
 	if stdin != nil {
@@ -160,12 +199,7 @@ func collectInput(p *Prompt, dataPath string, stdin io.Reader) (map[string]any, 
 			return nil, fmt.Errorf("reading stdin: %w", err)
 		}
 		if text := strings.TrimSpace(string(raw)); text != "" {
-			var fromStdin map[string]any
-			if err := json.Unmarshal([]byte(text), &fromStdin); err == nil {
-				for k, v := range fromStdin {
-					data[k] = v
-				}
-			} else {
+			if err := mergeInputObject(data, strings.NewReader(text)); err != nil {
 				data["stdin"] = text
 			}
 		}
@@ -232,6 +266,13 @@ func runTurn(opts *options, cfg *Config, configPath string, index int, stdin io.
 	prompt, err := ParsePromptFile(path)
 	if err != nil {
 		return err
+	}
+	var outputSchema *jsonschema.Schema
+	if schema := prompt.Frontmatter.Output.Schema; schema != nil {
+		outputSchema, err = compileSchema(schema, "output")
+		if err != nil {
+			return err
+		}
 	}
 	modelRef := opts.model
 	if modelRef == "" {
@@ -339,12 +380,12 @@ func runTurn(opts *options, cfg *Config, configPath string, index int, stdin io.
 	if err != nil {
 		return err
 	}
-	if schema := prompt.Frontmatter.Output.Schema; schema != nil {
-		var parsed any
-		if err := json.Unmarshal([]byte(result.Text), &parsed); err != nil {
+	if outputSchema != nil {
+		parsed, err := jsonschema.UnmarshalJSON(strings.NewReader(result.Text))
+		if err != nil {
 			return fmt.Errorf("output is not valid JSON: %w", err)
 		}
-		if err := ValidateSchema(schema, parsed, "output"); err != nil {
+		if err := validateInstance(outputSchema, parsed, "output"); err != nil {
 			return err
 		}
 	}

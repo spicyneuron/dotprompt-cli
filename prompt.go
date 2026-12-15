@@ -204,34 +204,46 @@ func splitMessages(rendered string, tokens *regexp.Regexp, controls map[string]r
 	return messages
 }
 
-// ValidateSchema checks value against a JSON Schema from frontmatter.
-// Both are round-tripped through JSON so YAML-decoded types satisfy the
-// validator's decoding expectations.
-func ValidateSchema(schema, value any, subject string) error {
-	norm := func(v any) (any, error) {
-		b, err := json.Marshal(v)
-		if err != nil {
-			return nil, err
-		}
-		return jsonschema.UnmarshalJSON(bytes.NewReader(b))
-	}
-	schemaDoc, err := norm(schema)
+// schemaJSON converts YAML-decoded types to the validator's JSON types.
+func schemaJSON(v any) (any, error) {
+	b, err := json.Marshal(v)
 	if err != nil {
-		return fmt.Errorf("%s schema: %w", subject, err)
+		return nil, err
+	}
+	return jsonschema.UnmarshalJSON(bytes.NewReader(b))
+}
+
+func compileSchema(schema any, subject string) (*jsonschema.Schema, error) {
+	schemaDoc, err := schemaJSON(schema)
+	if err != nil {
+		return nil, fmt.Errorf("%s schema: %w", subject, err)
 	}
 	compiler := jsonschema.NewCompiler()
 	if err := compiler.AddResource("inline:///schema.json", schemaDoc); err != nil {
-		return fmt.Errorf("%s schema: %w", subject, err)
+		return nil, fmt.Errorf("%s schema: %w", subject, err)
 	}
 	compiled, err := compiler.Compile("inline:///schema.json")
 	if err != nil {
-		return fmt.Errorf("%s schema: %w", subject, err)
+		return nil, fmt.Errorf("%s schema: %w", subject, err)
 	}
-	instance, err := norm(value)
+	return compiled, nil
+}
+
+// ValidateSchema checks value against a JSON Schema from frontmatter.
+func ValidateSchema(schema, value any, subject string) error {
+	compiled, err := compileSchema(schema, subject)
+	if err != nil {
+		return err
+	}
+	instance, err := schemaJSON(value)
 	if err != nil {
 		return fmt.Errorf("%s: %w", subject, err)
 	}
-	if err := compiled.Validate(instance); err != nil {
+	return validateInstance(compiled, instance, subject)
+}
+
+func validateInstance(schema *jsonschema.Schema, value any, subject string) error {
+	if err := schema.Validate(value); err != nil {
 		return fmt.Errorf("%s does not match schema: %w", subject, err)
 	}
 	return nil

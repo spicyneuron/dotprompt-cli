@@ -279,6 +279,85 @@ func TestRunChatJSON(t *testing.T) {
 	}
 }
 
+func TestRunChatRejectsInvalidOutputSchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("invalid output schema reached the provider")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	cfg := &Config{DefaultModel: "local/test", Providers: map[string]ProviderConfig{
+		"local": {BaseURL: server.URL},
+	}}
+	path := writePrompt(t, "---\noutput:\n  schema: {type: object, required: true}\n---\nReply as JSON.")
+	for _, mode := range []string{"dry run", "live"} {
+		t.Run(mode, func(t *testing.T) {
+			var out bytes.Buffer
+			opts := &options{promptPaths: []string{path}, dryRun: mode == "dry run"}
+			err := runChat(opts, cfg, "", nil, &out)
+			if err == nil || !strings.Contains(err.Error(), "output schema:") {
+				t.Errorf("error = %v, want an output schema error", err)
+			}
+			if out.Len() != 0 {
+				t.Errorf("unexpected output: %s", &out)
+			}
+		})
+	}
+}
+
+func TestRunChatPreservesJSONNumbers(t *testing.T) {
+	const number = "9007199254740993"
+	path := writePrompt(t, `---
+output:
+  schema: {type: integer, const: 9007199254740993}
+---
+File: {{fromFile}}. Stdin: {{json nested}}. {{#if zero}}nonzero{{else}}zero{{/if}}`)
+	dataPath := filepath.Join(t.TempDir(), "data.json")
+	if err := os.WriteFile(dataPath, []byte(`{"fromFile":`+number+`}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, reply, wantErr string
+	}{
+		{name: "exact integer", reply: number},
+		{name: "different integer", reply: "9007199254740992", wantErr: "output does not match schema"},
+		{name: "trailing JSON", reply: number + " 0", wantErr: "output is not valid JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct{ Messages []struct{ Content string } }
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				want := "File: " + number + ". Stdin: [" + number + "]. zero"
+				if len(body.Messages) != 1 || body.Messages[0].Content != want {
+					t.Errorf("messages = %v, want one message with %q", body.Messages, want)
+				}
+				json.NewEncoder(w).Encode(map[string]any{
+					"choices": []any{map[string]any{"message": map[string]any{"content": tc.reply}}},
+				})
+			}))
+			defer server.Close()
+			cfg := &Config{DefaultModel: "local/test", Providers: map[string]ProviderConfig{
+				"local": {BaseURL: server.URL},
+			}}
+			opts := &options{promptPaths: []string{path}, dataPath: dataPath}
+			stdin := strings.NewReader(`{"nested":[` + number + `],"zero":0.0e2}`)
+			var out bytes.Buffer
+			err := runChat(opts, cfg, "", stdin, &out)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("error = %v, want %q", err, tc.wantErr)
+				}
+				if out.Len() != 0 {
+					t.Errorf("unexpected output: %s", &out)
+				}
+			} else if err != nil || out.String() != number+"\n" {
+				t.Errorf("output = %q, error = %v, want %s", &out, err, number)
+			}
+		})
+	}
+}
+
 func TestCollectInput(t *testing.T) {
 	prompt := &Prompt{}
 	prompt.Frontmatter.Input.Default = map[string]any{"style": "concise", "lang": "en"}
@@ -315,6 +394,16 @@ func TestCollectInput(t *testing.T) {
 			want:  map[string]any{"style": "concise", "lang": "en", "stdin": "some raw text"},
 		},
 		{
+			name:  "null stdin becomes stdin variable",
+			stdin: "null\n",
+			want:  map[string]any{"style": "concise", "lang": "en", "stdin": "null"},
+		},
+		{
+			name:  "stdin with trailing JSON stays raw text",
+			stdin: `{} null`,
+			want:  map[string]any{"style": "concise", "lang": "en", "stdin": "{} null"},
+		},
+		{
 			name:  "empty stdin is ignored",
 			stdin: "  \n",
 			want:  map[string]any{"style": "concise", "lang": "en"},
@@ -336,15 +425,17 @@ func TestCollectInput(t *testing.T) {
 		})
 	}
 
-	t.Run("data file must be a json object", func(t *testing.T) {
-		badPath := filepath.Join(t.TempDir(), "bad.json")
-		if err := os.WriteFile(badPath, []byte(`[1, 2]`), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := collectInput(prompt, badPath, nil); err == nil {
-			t.Error("expected error for non-object data file")
-		}
-	})
+	for _, bad := range []string{`[1, 2]`, `null`, `{} null`} {
+		t.Run("invalid data file: "+bad, func(t *testing.T) {
+			badPath := filepath.Join(t.TempDir(), "bad.json")
+			if err := os.WriteFile(badPath, []byte(bad), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := collectInput(prompt, badPath, nil); err == nil || !strings.Contains(err.Error(), "expected a JSON object") {
+				t.Errorf("error = %v, want a JSON object error", err)
+			}
+		})
+	}
 }
 
 func TestDryRunTruncatesOnlyEmbeddedMedia(t *testing.T) {

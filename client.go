@@ -26,6 +26,16 @@ func (ep *Endpoint) api() string {
 
 // BuildRequest assembles a request for the endpoint's configured API.
 func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, error) {
+	format := p.Frontmatter.Output.Format
+	schema := p.Frontmatter.Output.Schema
+	if format == "text" && schema != nil {
+		return nil, fmt.Errorf("output.format: text cannot be used with output.schema")
+	}
+	outputConfigured := format != "" || schema != nil
+	if format == "" && schema != nil {
+		format = "json"
+	}
+
 	api := ep.api()
 	wireMessages := make([]any, 0, len(messages))
 	var system []any
@@ -70,11 +80,6 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 			return nil, fmt.Errorf("Messages API requires config.max_tokens")
 		}
 	}
-	format := p.Frontmatter.Output.Format
-	outputConfigured := format != "" || p.Frontmatter.Output.Schema != nil
-	if format == "" && p.Frontmatter.Output.Schema != nil {
-		format = "json"
-	}
 	for key, value := range p.Frontmatter.Config {
 		switch key {
 		case "model", "messages", "input", "stream":
@@ -102,7 +107,6 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 	switch format {
 	case "", "text":
 	case "json":
-		schema := p.Frontmatter.Output.Schema
 		if formatField != "" {
 			responseFormat := map[string]any{"type": "json_object"}
 			if schema != nil {
