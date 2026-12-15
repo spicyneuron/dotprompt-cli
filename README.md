@@ -86,12 +86,16 @@ Make Sunday cheaper.
 ```
 
 Each file produces one model request. The transcript stays in memory for the run
-and includes visible assistant replies. Chat Completions assistant messages and
-Anthropic Messages content blocks, including any reasoning, are replayed
-automatically to the same provider, API, base URL, and model. If any of those
-differ, only visible text is sent.
-Replay needs no setting and does not print reasoning. Stdin is
-only read for the first file, while `--data` applies to every file. Only the
+and includes visible assistant replies. The CLI automatically replays Chat
+Completions assistant messages, Anthropic Messages content blocks, and Responses
+output items, including any reasoning, to the same provider, API, base URL, and
+model. If any of those differ or reusable output is unavailable, it sends only
+the visible text. Replay needs no setting and does not print reasoning.
+Requests carrying replay data do not follow redirects and withhold backend
+error details that might echo private history. Responses options such as
+`store`, `include`, and `reasoning.context` come only from the prompt's config.
+
+Stdin is only read for the first file, while `--data` applies to every file. Only the
 final reply goes to stdout by default. `--stream` streams the final reply.
 Use `--json` to see every completed turn and its metrics. A failed turn stops the run.
 `--dry-run` is limited to one file because follow-ups depend on live replies.

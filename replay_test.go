@@ -186,6 +186,127 @@ func TestMessagesReplay(t *testing.T) {
 	}
 }
 
+func TestResponsesReplay(t *testing.T) {
+	const items = `[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"private summary"}],"encrypted_content":"opaque"},{"type":"message","id":"msg_1","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":"Draft","annotations":[{"type":"fixture","id":9007199254740993}]}]}]`
+	for _, mode := range []string{"buffered", "streamed", "missing output"} {
+		t.Run(mode, func(t *testing.T) {
+			stream := mode != "buffered"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				response := `{"status":"completed","output":` + items + `}`
+				if !stream {
+					io.WriteString(w, response)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "data: "+`{"type":"response.reasoning_summary_text.delta","delta":"private summary"}`+"\n\n")
+				io.WriteString(w, "data: "+`{"type":"response.output_text.delta","delta":"Draft"}`+"\n\n")
+				if mode == "missing output" {
+					response = `{"status":"completed"}`
+				}
+				io.WriteString(w, "data: "+`{"type":"response.completed","response":`+response+`}`+"\n\n")
+			}))
+			defer server.Close()
+			ep := &Endpoint{Provider: "test", Model: "one", ProviderConfig: ProviderConfig{API: apiResponses, BaseURL: server.URL}}
+			result := executeReplayFixture(t, ep, stream)
+			const visible = `[{"role":"assistant","content":"Draft"}]`
+			want := items
+			if mode == "missing output" {
+				want = visible
+			}
+			checkHistoryReplay(t, &Prompt{}, ep, result, "input", want)
+			other := *ep
+			other.Model = "two"
+			checkHistoryReplay(t, &Prompt{}, &other, result, "input", visible)
+			other = *ep
+			other.API = apiChatCompletions
+			checkHistoryReplay(t, &Prompt{}, &other, result, "messages", visible)
+
+			prompt := &Prompt{}
+			for _, config := range []map[string]any{nil, {
+				"store": false, "include": []string{"reasoning.encrypted_content"},
+				"reasoning": map[string]any{"context": "all_turns"},
+			}} {
+				prompt.Frontmatter.Config = config
+				body, err := BuildRequest(prompt, ep, []Message{result.historyMessage()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				delete(body, "input")
+				delete(body, "model")
+				if len(body) != len(config) {
+					t.Errorf("request options = %#v, want %#v", body, config)
+				}
+				for k, v := range config {
+					if !reflect.DeepEqual(body[k], v) {
+						t.Errorf("request option %s = %#v, want %#v", k, body[k], v)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestReplayKeepsBackendErrorsPrivate(t *testing.T) {
+	const secret = "private reasoning fixture"
+	for _, tc := range []struct{ api, reply string }{
+		{apiChatCompletions, `{"choices":[{"message":{"content":"Draft","reasoning":"` + secret + `"}}]}`},
+		{apiMessages, `{"content":[{"type":"thinking","thinking":"` + secret + `","signature":"signed"},{"type":"text","text":"Draft"}]}`},
+		{apiResponses, `{"output":[{"type":"reasoning","encrypted_content":"` + secret + `"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Draft"}]}]}`},
+	} {
+		for _, mode := range []string{"HTTP", "SSE"} {
+			t.Run(tc.api+"/"+mode, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var request struct {
+						Messages []json.RawMessage
+						Input    []json.RawMessage
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					items := append(request.Messages, request.Input...)
+					if len(items) == 1 {
+						io.WriteString(w, tc.reply)
+						return
+					}
+					if len(items) < 3 || !bytes.Contains(items[1], []byte(secret)) {
+						t.Error("follow-up did not carry private history")
+					}
+					echo := `{"type":"error","error":{"message":"` + secret + `"}}`
+					if mode == "SSE" {
+						w.Header().Set("Content-Type", "text/event-stream")
+						if tc.api == apiResponses {
+							echo = `{"type":"error","message":"` + secret + `"}`
+						}
+						io.WriteString(w, "data: "+echo+"\n\n")
+					} else {
+						w.WriteHeader(http.StatusBadRequest)
+						io.WriteString(w, echo)
+					}
+				}))
+				defer server.Close()
+				cfg := &Config{DefaultModel: "test/first", Providers: map[string]ProviderConfig{
+					"test": {API: tc.api, BaseURL: server.URL},
+				}}
+				const frontmatter = "---\nconfig:\n  max_tokens: 1024\n---\n"
+				opts := &options{jsonOutput: true, stream: mode == "SSE", promptPaths: []string{
+					writePrompt(t, frontmatter+"Write a draft."),
+					writePrompt(t, frontmatter+"{{history}}\nRevise it."),
+				}}
+				var out bytes.Buffer
+				err := runChat(opts, cfg, "", nil, &out)
+				if err == nil || !strings.Contains(err.Error(), "backend details withheld") || strings.Contains(err.Error(), secret) {
+					t.Errorf("error = %v, want redacted backend error", err)
+				}
+				if !strings.Contains(out.String(), "Draft") || strings.Contains(out.String(), secret) {
+					t.Errorf("stdout = %q, want visible reply only", out.String())
+				}
+			})
+		}
+	}
+}
+
 func executeReplayFixture(t *testing.T, ep *Endpoint, stream bool) ExecutionResult {
 	t.Helper()
 	var result ExecutionResult

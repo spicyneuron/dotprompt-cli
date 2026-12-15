@@ -386,16 +386,9 @@ type responsesResponse struct {
 	IncompleteDetails *struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
-	Output []struct {
-		Type    string `json:"type"`
-		Content []struct {
-			Type    string `json:"type"`
-			Text    string `json:"text"`
-			Refusal string `json:"refusal"`
-		} `json:"content"`
-	} `json:"output"`
-	Usage *responsesUsage `json:"usage"`
-	Error *struct {
+	Output []json.RawMessage `json:"output"`
+	Usage  *responsesUsage   `json:"usage"`
+	Error  *struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
@@ -407,13 +400,30 @@ func (r responsesResponse) incompleteReason() string {
 	return "unknown reason"
 }
 
-func (r responsesResponse) messageOutput() (text, refusal string, hasText bool) {
+func (r responsesResponse) messageOutput() (text, refusal string, hasText bool, err error) {
 	var reply, rejected strings.Builder
-	for _, item := range r.Output {
+	for _, raw := range r.Output {
+		var item struct {
+			Type    string          `json:"type"`
+			Content json.RawMessage `json:"content"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return "", "", false, err
+		}
 		if item.Type != "message" {
 			continue
 		}
-		for _, part := range item.Content {
+		var parts []struct {
+			Type    string `json:"type"`
+			Text    string `json:"text"`
+			Refusal string `json:"refusal"`
+		}
+		if len(item.Content) != 0 {
+			if err := json.Unmarshal(item.Content, &parts); err != nil {
+				return "", "", false, err
+			}
+		}
+		for _, part := range parts {
 			switch part.Type {
 			case "output_text":
 				hasText = true
@@ -423,7 +433,7 @@ func (r responsesResponse) messageOutput() (text, refusal string, hasText bool) 
 			}
 		}
 	}
-	return reply.String(), rejected.String(), hasText
+	return reply.String(), rejected.String(), hasText, nil
 }
 
 func responsesOutcome(provider, refusal string, hasText bool) error {
@@ -673,21 +683,25 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 			return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
 		}
 		if parsed.Error != nil {
-			return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, parsed.Error.Message)
+			return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, backendDetail(replaying, parsed.Error.Message))
 		}
 		if parsed.Status == "failed" {
 			return ExecutionResult{}, fmt.Errorf("%s: response failed", ep.Provider)
 		}
 		if parsed.Status == "incomplete" {
-			return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, parsed.incompleteReason())
+			return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, backendDetail(replaying, parsed.incompleteReason()))
 		}
-		text, refusal, hasText := parsed.messageOutput()
-		if err := responsesOutcome(ep.Provider, refusal, hasText); err != nil {
+		text, refusal, hasText, err := parsed.messageOutput()
+		if err != nil {
+			return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
+		}
+		if err := responsesOutcome(ep.Provider, backendDetail(replaying && refusal != "", refusal), hasText); err != nil {
 			return ExecutionResult{}, err
 		}
 		return ExecutionResult{
 			Text:    text,
 			Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage.apiUsage(), elapsed, nil),
+			replay:  newReplyReplay(ep, resp, parsed.Output...),
 		}, nil
 	}
 
@@ -766,6 +780,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	var refusal strings.Builder
 	var native messagesResponse
 	var blocks messagesBlocks
+	var responseOutput []json.RawMessage
 	chat := make(replayDeltas)
 	hasText := false
 	responseCompleted := false
@@ -850,10 +865,10 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if event.Type == "error" {
-				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, event.Message)
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, backendDetail(replaying, event.Message))
 			}
 			if event.Response.Error != nil {
-				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, event.Response.Error.Message)
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, backendDetail(replaying, event.Response.Error.Message))
 			}
 			if event.Response.ID != "" {
 				id = event.Response.ID
@@ -865,17 +880,20 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 				usage = event.Response.Usage.apiUsage()
 			}
 			if event.Type == "response.completed" {
-				if !hasText {
-					_, _, hasText = event.Response.messageOutput()
+				_, _, completedText, err := event.Response.messageOutput()
+				if err != nil {
+					return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 				}
+				hasText = hasText || completedText
 				responseCompleted = true
+				responseOutput = event.Response.Output
 				break
 			}
 			switch event.Type {
 			case "response.failed":
 				return ExecutionResult{}, fmt.Errorf("%s: response failed", ep.Provider)
 			case "response.incomplete":
-				return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, event.Response.incompleteReason())
+				return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, backendDetail(replaying, event.Response.incompleteReason()))
 			case "response.refusal.delta":
 				refusal.WriteString(event.Delta)
 			case "response.refusal.done":
@@ -957,9 +975,10 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		if !responseCompleted {
 			return ExecutionResult{}, fmt.Errorf("%s: stream ended before terminal response event", ep.Provider)
 		}
-		if err := responsesOutcome(ep.Provider, refusal.String(), hasText); err != nil {
+		if err := responsesOutcome(ep.Provider, backendDetail(replaying && refusal.Len() > 0, refusal.String()), hasText); err != nil {
 			return ExecutionResult{}, err
 		}
+		replay = newReplyReplay(ep, resp, responseOutput...)
 	} else if !responseCompleted {
 		return ExecutionResult{}, fmt.Errorf("%s: stream ended before [DONE] or a finish reason", ep.Provider)
 	} else {
