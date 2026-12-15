@@ -300,14 +300,31 @@ type ExecutionResult struct {
 	Metrics Metrics
 }
 
+type chatReply struct {
+	Content string  `json:"content"`
+	Refusal *string `json:"refusal"`
+}
+
+func chatOutcome(provider, finishReason string, reply chatReply) error {
+	if reply.Refusal != nil {
+		return fmt.Errorf("%s: model refused", provider)
+	}
+	switch finishReason {
+	case "length":
+		return fmt.Errorf("%s: response incomplete: %s", provider, finishReason)
+	case "content_filter":
+		return fmt.Errorf("%s: response blocked by content filter (%s)", provider, finishReason)
+	}
+	return nil
+}
+
 type chatResponse struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
-		Index   int `json:"index"`
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
+		Index        int       `json:"index"`
+		FinishReason string    `json:"finish_reason"`
+		Message      chatReply `json:"message"`
 	} `json:"choices"`
 	Usage *apiUsage `json:"usage"`
 	Error *struct {
@@ -319,11 +336,9 @@ type streamResponse struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
-		Index        int    `json:"index"`
-		FinishReason string `json:"finish_reason"`
-		Delta        struct {
-			Content string `json:"content"`
-		} `json:"delta"`
+		Index        int       `json:"index"`
+		FinishReason string    `json:"finish_reason"`
+		Delta        chatReply `json:"delta"`
 	} `json:"choices"`
 	Usage *apiUsage `json:"usage"`
 	Error *struct {
@@ -638,9 +653,17 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 	}
 
 	var parsed chatResponse
-	json.Unmarshal(raw, &parsed) // best effort; failures surface as errors below
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
+	}
+	if parsed.Error != nil {
+		return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, parsed.Error.Message)
+	}
 	for _, choice := range parsed.Choices {
 		if choice.Index == 0 {
+			if err := chatOutcome(ep.Provider, choice.FinishReason, choice.Message); err != nil {
+				return ExecutionResult{}, err
+			}
 			return ExecutionResult{
 				Text:    choice.Message.Content,
 				Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage, elapsed, nil),
@@ -710,6 +733,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		}
 
 		var content string
+		var outcome error
 		if api == apiMessages {
 			// message_delta usage is cumulative but may omit fields, so decode
 			// it over the usage seen so far.
@@ -802,22 +826,25 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			for _, choice := range chunk.Choices {
 				if choice.Index == 0 {
 					content = choice.Delta.Content
+					outcome = chatOutcome(ep.Provider, choice.FinishReason, choice.Delta)
 					responseCompleted = responseCompleted || choice.FinishReason != ""
 					break
 				}
 			}
 		}
-		if content == "" {
-			continue
+		if content != "" {
+			if ttft == nil {
+				first := time.Since(started)
+				ttft = &first
+			}
+			if _, err := io.WriteString(out, content); err != nil {
+				return ExecutionResult{}, err
+			}
+			text.WriteString(content)
 		}
-		if ttft == nil {
-			first := time.Since(started)
-			ttft = &first
+		if outcome != nil {
+			return ExecutionResult{}, outcome
 		}
-		if _, err := io.WriteString(out, content); err != nil {
-			return ExecutionResult{}, err
-		}
-		text.WriteString(content)
 	}
 	if err := scanner.Err(); err != nil {
 		return ExecutionResult{}, fmt.Errorf("%s: %w", ep.Provider, err)
