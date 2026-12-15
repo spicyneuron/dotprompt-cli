@@ -42,7 +42,7 @@ type Message struct {
 	Role    string
 	Content string
 	parts   []messagePart // Used instead of Content for messages with media.
-	replay  *chatReplay
+	replay  *replyReplay
 }
 
 type messagePart struct {

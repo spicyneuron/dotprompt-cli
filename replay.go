@@ -2,71 +2,90 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 )
 
-// chatReplay carries opaque Chat Completions fields and their origin through history.
-type chatReplay struct {
-	provider, baseURL string
-	fields            map[string]json.RawMessage
+type replayOrigin struct {
+	provider, model, api, baseURL string
 }
 
-func (r *chatReplay) write(ep *Endpoint, wire map[string]any) {
-	if ep.Provider != r.provider || strings.TrimSuffix(ep.BaseURL, "/") != r.baseURL {
-		return
+func originOf(ep *Endpoint) replayOrigin {
+	return replayOrigin{ep.Provider, ep.Model, ep.api(), strings.TrimSuffix(ep.BaseURL, "/")}
+}
+
+type replyReplay struct {
+	origin replayOrigin
+	items  []json.RawMessage
+}
+
+func newReplyReplay(ep *Endpoint, resp *http.Response, items ...json.RawMessage) *replyReplay {
+	if len(items) == 0 || resp.Request.Response != nil {
+		return nil
 	}
-	for _, name := range ep.ReplayFields {
-		if value, ok := r.fields[name]; ok {
-			wire[name] = value
+	return &replyReplay{originOf(ep), items}
+}
+
+type replayItem struct{ json.RawMessage }
+
+func hasReplay(body map[string]any) bool {
+	for _, key := range []string{"messages", "input"} {
+		items, _ := body[key].([]any)
+		for _, item := range items {
+			if _, ok := item.(replayItem); ok {
+				return true
+			}
 		}
 	}
+	return false
+}
+
+func backendDetail(replaying bool, detail string) string {
+	if replaying {
+		// A backend can echo private history in its diagnostics.
+		return "backend details withheld because the request replayed assistant history"
+	}
+	return detail
+}
+
+func chatMessage(fields map[string]json.RawMessage) json.RawMessage {
+	if _, ok := fields["role"]; !ok {
+		fields["role"] = json.RawMessage(`"assistant"`)
+	}
+	raw, _ := json.Marshal(fields)
+	return raw
 }
 
 type replayDeltas map[string][]json.RawMessage
 
-func (d *replayDeltas) read(ep *Endpoint, raw json.RawMessage) (string, error) {
-	var message struct {
-		Content string `json:"content"`
-	}
+func (d replayDeltas) read(raw json.RawMessage) error {
 	if len(raw) == 0 {
-		return "", nil
+		return nil
 	}
-	if err := json.Unmarshal(raw, &message); err != nil {
-		return "", err
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
 	}
-	if len(ep.ReplayFields) > 0 {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			return "", err
-		}
-		// Iterate received keys so duplicate configured names cannot duplicate fragments.
-		for name, value := range fields {
-			if !slices.Contains(ep.ReplayFields, name) {
-				continue
-			}
-			if *d == nil {
-				*d = make(replayDeltas)
-			}
-			(*d)[name] = append((*d)[name], value)
-		}
+	for name, value := range fields {
+		d[name] = append(d[name], value)
 	}
-	return message.Content, nil
+	return nil
 }
 
-func (d replayDeltas) complete(ep *Endpoint) *chatReplay {
+func (d replayDeltas) complete(ep *Endpoint, resp *http.Response) *replyReplay {
 	if len(d) == 0 {
 		return nil
 	}
-	replay := &chatReplay{
-		provider: ep.Provider,
-		baseURL:  strings.TrimSuffix(ep.BaseURL, "/"),
-		fields:   make(map[string]json.RawMessage, len(d)),
-	}
+	fields := make(map[string]json.RawMessage, len(d))
 	for name, parts := range d {
-		replay.fields[name] = joinReplay(parts)
+		if name == "role" {
+			fields[name] = parts[0]
+		} else {
+			fields[name] = joinReplay(parts)
+		}
 	}
-	return replay
+	return newReplyReplay(ep, resp, chatMessage(fields))
 }
 
 func joinReplay(parts []json.RawMessage) json.RawMessage {

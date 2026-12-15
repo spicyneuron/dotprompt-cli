@@ -21,7 +21,6 @@ Deviations from the spec:
 - `model` must be `provider/model` and routes via the config file rather than a Genkit plugin registry.
 - Raw (non-JSON) stdin is exposed as `{{stdin}}` — a CLI convenience, not part of Dotprompt.
 - The CLI requires an explicit `{{history}}` in each follow-up prompt instead of automatically placing history.
-- Chat Completions can carry opt-in provider fields in chat history via CLI config.
 - The Anthropic Messages API requires `config.max_tokens` and does not support schema-free JSON output.
 
 ## Install
@@ -87,8 +86,10 @@ Make Sunday cheaper.
 ```
 
 Each file produces one model request. The transcript stays in memory for the run
-and includes visible assistant replies. Provider reasoning fields are not kept
-unless [replay is configured](#chat-completions-history-replay). Stdin is
+and includes visible assistant replies. Chat Completions assistant messages,
+including any reasoning, are replayed automatically to the same provider,
+API, base URL, and model. If any of those differ, only visible text is sent.
+Replay needs no setting and does not print reasoning. Stdin is
 only read for the first file, while `--data` applies to every file. Only the
 final reply goes to stdout by default. `--stream` streams the final reply.
 Use `--json` to see every completed turn and its metrics. A failed turn stops the run.
@@ -129,30 +130,6 @@ providers:
 The built-in `openai` provider uses `POST /v1/responses`, and the built-in `anthropic` provider uses the [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages/create) at `POST /v1/messages`. Custom providers default to `POST /v1/chat/completions`. An `openai` or `anthropic` provider override keeps its built-in API unless `api` is set explicitly.
 
 The CLI does not follow redirects for any provider API. If the error shows a redirect target, check that `base_url` points directly to the API.
-
-### Chat Completions history replay
-
-Some Chat Completions endpoints expect extra assistant message fields back with
-the conversation. List only the fields your endpoint expects under its provider
-entry in `config.yaml`. For example, a llama.cpp endpoint might use:
-
-```yaml
-providers:
-  local:
-    base_url: http://localhost:8080/v1
-    replay_fields: [reasoning_content]
-```
-
-For a configured endpoint that expects OpenRouter-style fields, the list might
-instead be `[reasoning_details]`. Fields are sent back under the same names on
-assistant messages placed by `{{history}}`, only to the originating provider
-and base URL, even if the model changes. Missing fields are omitted. Replay
-fields are not printed as part of the reply. With replay enabled, the CLI does
-not follow redirects. The setting has no effect on Messages or Responses.
-
-For streamed replies, string deltas are joined and array deltas are appended in
-arrival order. For other or mixed values, the last non-null value wins. A field
-supplied only as null is replayed as null.
 
 ### Anthropic Messages API
 

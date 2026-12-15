@@ -16,7 +16,6 @@ func TestResolveEndpoint(t *testing.T) {
 		"envkey":    {BaseURL: "https://x/v1", APIKeyEnv: "MY_KEY"},
 		"nourl":     {APIKey: "k"},
 		"badapi":    {API: "unknown", BaseURL: "https://x/v1"},
-		"badreplay": {BaseURL: "https://x/v1", ReplayFields: []string{"content"}},
 		"openai":    {BaseURL: "https://proxy/v1", APIKey: "override"},
 		"anthropic": {API: apiChatCompletions, BaseURL: "https://api.anthropic.com/v1", APIKeyEnv: "ANTHROPIC_API_KEY"},
 	}}
@@ -70,7 +69,6 @@ func TestResolveEndpoint(t *testing.T) {
 		{name: "unknown provider", modelRef: "nope/m", wantErr: "unknown provider"},
 		{name: "provider without base_url", modelRef: "nourl/m", wantErr: "no base_url"},
 		{name: "unsupported api", modelRef: "badapi/m", wantErr: "unsupported api"},
-		{name: "replay cannot replace content", modelRef: "badreplay/m", wantErr: "invalid replay_fields"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
