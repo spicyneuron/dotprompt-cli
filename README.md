@@ -126,9 +126,11 @@ providers:
 
 The built-in `openai` provider uses `POST /v1/responses`, and the built-in `anthropic` provider uses the [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages/create) at `POST /v1/messages`. Custom providers default to `POST /v1/chat/completions`. An `openai` or `anthropic` provider override keeps its built-in API unless `api` is set explicitly.
 
+The CLI does not follow redirects for any provider API. If the error shows a redirect target, check that `base_url` points directly to the API.
+
 ### Anthropic Messages API
 
-Messages requests authenticate with `x-api-key` and send `anthropic-version: 2023-06-01`. The CLI does not follow redirects for them. Each prompt must set a token limit in its frontmatter:
+Messages requests authenticate with `x-api-key` and send `anthropic-version: 2023-06-01`. Each prompt must set a token limit in its frontmatter:
 
 ```yaml
 config:

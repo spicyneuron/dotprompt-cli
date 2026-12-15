@@ -488,12 +488,10 @@ func postRequest(ctx context.Context, ep *Endpoint, body map[string]any) (*http.
 		req.Header.Set(k, v)
 	}
 
-	client := &http.Client{}
-	if api == apiMessages {
-		// net/http does not treat x-api-key as a sensitive redirect header.
-		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+	client := &http.Client{
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
-		}
+		},
 	}
 	if ep.InsecureSkipVerify {
 		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
@@ -508,6 +506,9 @@ func postRequest(ctx context.Context, ep *Endpoint, body map[string]any) (*http.
 }
 
 func responseError(ep *Endpoint, resp *http.Response) error {
+	if location := resp.Header.Get("Location"); resp.StatusCode >= 300 && resp.StatusCode < 400 && location != "" {
+		return fmt.Errorf("%s: %s: redirect not followed (Location: %q)", ep.Provider, resp.Status, location)
+	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("%s: %w", ep.Provider, err)

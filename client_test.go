@@ -296,21 +296,38 @@ func TestExecuteMessagesErrors(t *testing.T) {
 	}
 }
 
-func TestMessagesDoesNotFollowRedirects(t *testing.T) {
+func TestDoesNotFollowRedirects(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		t.Error("native request followed redirect")
+		t.Error("provider request followed redirect")
 	}))
 	defer target.Close()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+		w.Header().Set("Location", target.URL)
+		w.WriteHeader(http.StatusTemporaryRedirect)
 	}))
 	defer server.Close()
-	ep := &Endpoint{Provider: "anthropic", ProviderConfig: ProviderConfig{
-		API: "messages", BaseURL: server.URL, APIKey: "fake-key",
-	}}
-	_, err := Execute(context.Background(), ep, nil)
-	if err == nil || !strings.Contains(err.Error(), "307 Temporary Redirect") {
-		t.Errorf("error = %v, want redirect error", err)
+
+	for _, api := range []string{apiChatCompletions, apiResponses, apiMessages} {
+		ep := &Endpoint{Provider: "test", ProviderConfig: ProviderConfig{
+			API: api, BaseURL: server.URL, APIKey: "fake-key",
+		}}
+		for _, stream := range []bool{false, true} {
+			mode := "buffered"
+			if stream {
+				mode = "streaming"
+			}
+			t.Run(api+"/"+mode, func(t *testing.T) {
+				var err error
+				if stream {
+					_, err = ExecuteStream(context.Background(), ep, nil, io.Discard, true)
+				} else {
+					_, err = Execute(context.Background(), ep, nil)
+				}
+				if err == nil || !strings.Contains(err.Error(), "307 Temporary Redirect") || !strings.Contains(err.Error(), target.URL) {
+					t.Errorf("error = %v, want 307 Temporary Redirect with target %s", err, target.URL)
+				}
+			})
+		}
 	}
 }
 
