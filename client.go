@@ -693,13 +693,11 @@ func enableStreaming(ep *Endpoint, body map[string]any, includeUsage bool) map[s
 	}
 	streamBody["stream"] = true
 	if includeUsage && ep.api() == apiChatCompletions {
-		streamOptions := map[string]any{"include_usage": true}
-		if configured, ok := body["stream_options"].(map[string]any); ok {
-			streamOptions = make(map[string]any, len(configured)+1)
-			for key, value := range configured {
-				streamOptions[key] = value
-			}
-			streamOptions["include_usage"] = true
+		configured, _ := body["stream_options"].(map[string]any)
+		streamOptions := make(map[string]any, len(configured)+1)
+		streamOptions["include_usage"] = true
+		for key, value := range configured {
+			streamOptions[key] = value
 		}
 		streamBody["stream_options"] = streamOptions
 	}

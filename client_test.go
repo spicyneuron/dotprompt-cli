@@ -1072,15 +1072,26 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 }
 
 func TestEnableStreamingPreservesOptions(t *testing.T) {
-	originalOptions := map[string]any{"continuous_usage_stats": true}
-	body := map[string]any{"stream_options": originalOptions}
-	streamBody := enableStreaming(&Endpoint{}, body, true)
-	got := streamBody["stream_options"].(map[string]any)
-	if got["continuous_usage_stats"] != true || got["include_usage"] != true {
-		t.Errorf("stream_options = %#v", got)
-	}
-	if _, changed := originalOptions["include_usage"]; changed {
-		t.Error("enableStreaming mutated the original request")
+	for _, tc := range []struct {
+		name string
+		opts map[string]any
+		want bool
+	}{
+		{name: "default", opts: map[string]any{"continuous_usage_stats": true}, want: true},
+		{name: "explicit false", opts: map[string]any{"continuous_usage_stats": true, "include_usage": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"stream_options": tc.opts}
+			before, set := tc.opts["include_usage"]
+			streamBody := enableStreaming(&Endpoint{}, body, true)
+			got := streamBody["stream_options"].(map[string]any)
+			if got["continuous_usage_stats"] != true || got["include_usage"] != tc.want {
+				t.Errorf("stream_options = %#v", got)
+			}
+			if after, ok := tc.opts["include_usage"]; after != before || ok != set {
+				t.Error("enableStreaming mutated the original request")
+			}
+		})
 	}
 }
 
