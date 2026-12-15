@@ -135,6 +135,76 @@ func TestReplayDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
+func TestMessagesReplay(t *testing.T) {
+	const blocks = `[{"type":"thinking","thinking":"private thought","signature":"signed"},{"type":"redacted_thinking","data":"opaque"},{"type":"text","text":"Draft","citations":[{"type":"fixture","id":9007199254740993}]}]`
+	events := []string{
+		`{"type":"message_start","message":{"content":[]}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private "}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"thought"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"signed"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"text","text":"Dra"}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"ft"}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"fixture","id":9007199254740993}}}`,
+		`{"type":"content_block_stop","index":2}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+		`{"type":"message_stop"}`,
+	}
+	prompt := &Prompt{}
+	prompt.Frontmatter.Config = map[string]any{"max_tokens": 1024}
+	for _, mode := range []string{"buffered", "streamed", "unfinished block"} {
+		t.Run(mode, func(t *testing.T) {
+			stream := mode != "buffered"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if !stream {
+					io.WriteString(w, `{"stop_reason":"end_turn","content":`+blocks+`}`)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, event := range events {
+					if mode == "unfinished block" && event == `{"type":"content_block_stop","index":0}` {
+						continue
+					}
+					io.WriteString(w, "data: "+event+"\n\n")
+				}
+			}))
+			defer server.Close()
+			ep := &Endpoint{Provider: "test", Model: "one", ProviderConfig: ProviderConfig{API: apiMessages, BaseURL: server.URL}}
+			result := executeReplayFixture(t, ep, stream)
+			want := `[{"role":"assistant","content":` + blocks + `}]`
+			if mode == "unfinished block" {
+				want = `[{"role":"assistant","content":"Draft"}]`
+			}
+			checkHistoryReplay(t, prompt, ep, result, "messages", want)
+			other := *ep
+			other.Model = "two"
+			checkHistoryReplay(t, prompt, &other, result, "messages", `[{"role":"assistant","content":"Draft"}]`)
+		})
+	}
+}
+
+func executeReplayFixture(t *testing.T, ep *Endpoint, stream bool) ExecutionResult {
+	t.Helper()
+	var result ExecutionResult
+	var err error
+	if stream {
+		var out strings.Builder
+		result, err = ExecuteStream(context.Background(), ep, nil, &out, false)
+		if out.String() != "Draft" {
+			t.Errorf("stream output = %q, want Draft", out.String())
+		}
+	} else {
+		result, err = Execute(context.Background(), ep, nil)
+	}
+	if err != nil || result.Text != "Draft" {
+		t.Fatalf("text = %q, error = %v", result.Text, err)
+	}
+	return result
+}
+
 func checkHistoryReplay(t *testing.T, prompt *Prompt, ep *Endpoint, result ExecutionResult, key, want string) {
 	t.Helper()
 	body, err := BuildRequest(prompt, ep, []Message{result.historyMessage()})

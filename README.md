@@ -86,9 +86,10 @@ Make Sunday cheaper.
 ```
 
 Each file produces one model request. The transcript stays in memory for the run
-and includes visible assistant replies. Chat Completions assistant messages,
-including any reasoning, are replayed automatically to the same provider,
-API, base URL, and model. If any of those differ, only visible text is sent.
+and includes visible assistant replies. Chat Completions assistant messages and
+Anthropic Messages content blocks, including any reasoning, are replayed
+automatically to the same provider, API, base URL, and model. If any of those
+differ, only visible text is sent.
 Replay needs no setting and does not print reasoning. Stdin is
 only read for the first file, while `--data` applies to every file. Only the
 final reply goes to stdout by default. `--stream` streams the final reply.

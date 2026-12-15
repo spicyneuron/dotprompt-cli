@@ -478,21 +478,26 @@ type messagesTextBlock struct {
 }
 
 type messagesResponse struct {
-	ID         string              `json:"id"`
-	Model      string              `json:"model"`
-	Content    []messagesTextBlock `json:"content"`
-	StopReason string              `json:"stop_reason"`
-	Usage      messagesUsage       `json:"usage"`
+	ID         string            `json:"id"`
+	Model      string            `json:"model"`
+	Content    []json.RawMessage `json:"content"`
+	StopReason string            `json:"stop_reason"`
+	Usage      messagesUsage     `json:"usage"`
 }
 
 type messagesStreamEvent struct {
-	Type         string            `json:"type"`
-	Message      messagesResponse  `json:"message"`
-	ContentBlock messagesTextBlock `json:"content_block"`
+	Type         string           `json:"type"`
+	Index        int              `json:"index"`
+	Message      messagesResponse `json:"message"`
+	ContentBlock json.RawMessage  `json:"content_block"`
 	Delta        struct {
-		Type       string `json:"type"`
-		Text       string `json:"text"`
-		StopReason string `json:"stop_reason"`
+		Type        string          `json:"type"`
+		Text        string          `json:"text"`
+		Thinking    string          `json:"thinking"`
+		Signature   string          `json:"signature"`
+		PartialJSON string          `json:"partial_json"`
+		Citation    json.RawMessage `json:"citation"`
+		StopReason  string          `json:"stop_reason"`
 	} `json:"delta"`
 	Usage messagesUsage `json:"usage"`
 	Error *struct {
@@ -642,7 +647,11 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 		}
 		var text strings.Builder
 		hasText := false
-		for _, block := range parsed.Content {
+		for _, raw := range parsed.Content {
+			var block messagesTextBlock
+			if err := json.Unmarshal(raw, &block); err != nil {
+				return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
+			}
 			if block.Type == "text" {
 				hasText = true
 				text.WriteString(block.Text)
@@ -654,6 +663,7 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 		return ExecutionResult{
 			Text:    text.String(),
 			Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage.apiUsage(), elapsed, nil),
+			replay:  replayMessages(ep, resp, parsed.Content),
 		}, nil
 	}
 
@@ -755,6 +765,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	var ttft *time.Duration
 	var refusal strings.Builder
 	var native messagesResponse
+	var blocks messagesBlocks
 	chat := make(replayDeltas)
 	hasText := false
 	responseCompleted := false
@@ -798,7 +809,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if event.Error != nil {
-				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, event.Error.Message)
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, backendDetail(replaying, event.Error.Message))
 			}
 			if event.Type == "message_stop" {
 				responseCompleted = true
@@ -815,15 +826,23 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 					native.StopReason = event.Delta.StopReason
 				}
 			case "content_block_start":
-				if event.ContentBlock.Type == "text" {
+				var block messagesTextBlock
+				if err := json.Unmarshal(event.ContentBlock, &block); err != nil {
+					return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
+				}
+				blocks.start(event.Index, event.ContentBlock)
+				if block.Type == "text" {
 					hasText = true
-					content = event.ContentBlock.Text
+					content = block.Text
 				}
 			case "content_block_delta":
+				blocks.delta(event)
 				if event.Delta.Type == "text_delta" {
 					hasText = true
 					content = event.Delta.Text
 				}
+			case "content_block_stop":
+				blocks.stop(event.Index)
 			}
 		} else if api == apiResponses {
 			var event responsesStreamEvent
@@ -924,6 +943,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	if err := scanner.Err(); err != nil {
 		return ExecutionResult{}, fmt.Errorf("%s: %w", ep.Provider, err)
 	}
+	var replay *replyReplay
 	if api == apiMessages {
 		if !responseCompleted {
 			return ExecutionResult{}, fmt.Errorf("%s: stream ended before message_stop", ep.Provider)
@@ -932,6 +952,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			return ExecutionResult{}, err
 		}
 		id, model, usage = native.ID, native.Model, native.Usage.apiUsage()
+		replay = replayMessages(ep, resp, blocks.content())
 	} else if api == apiResponses {
 		if !responseCompleted {
 			return ExecutionResult{}, fmt.Errorf("%s: stream ended before terminal response event", ep.Provider)
@@ -941,11 +962,13 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		}
 	} else if !responseCompleted {
 		return ExecutionResult{}, fmt.Errorf("%s: stream ended before [DONE] or a finish reason", ep.Provider)
+	} else {
+		replay = chat.complete(ep, resp)
 	}
 	elapsed := time.Since(started)
 	return ExecutionResult{
 		Text:    text.String(),
 		Metrics: executionMetrics(id, model, usage, elapsed, ttft),
-		replay:  chat.complete(ep, resp),
+		replay:  replay,
 	}, nil
 }

@@ -122,3 +122,103 @@ func joinReplay(parts []json.RawMessage) json.RawMessage {
 	raw, _ := json.Marshal(items)
 	return raw
 }
+
+func replayMessages(ep *Endpoint, resp *http.Response, blocks []json.RawMessage) *replyReplay {
+	if len(blocks) == 0 {
+		return nil
+	}
+	wire, _ := json.Marshal(map[string]any{"role": "assistant", "content": blocks})
+	return newReplyReplay(ep, resp, wire)
+}
+
+type messagesBlock struct {
+	fields  map[string]json.RawMessage
+	deltas  replayDeltas
+	input   strings.Builder
+	stopped bool
+}
+
+type messagesBlocks struct {
+	byIndex map[int]*messagesBlock
+	invalid bool
+}
+
+func (b *messagesBlocks) start(index int, raw json.RawMessage) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil || b.byIndex[index] != nil {
+		b.invalid = true
+		return
+	}
+	if b.byIndex == nil {
+		b.byIndex = make(map[int]*messagesBlock)
+	}
+	b.byIndex[index] = &messagesBlock{fields: fields, deltas: make(replayDeltas)}
+}
+
+func (b *messagesBlocks) delta(event messagesStreamEvent) {
+	block := b.byIndex[event.Index]
+	if block == nil || block.stopped {
+		b.invalid = true
+		return
+	}
+	var field, fragment string
+	switch event.Delta.Type {
+	case "text_delta":
+		field, fragment = "text", event.Delta.Text
+	case "thinking_delta":
+		field, fragment = "thinking", event.Delta.Thinking
+	case "signature_delta":
+		field, fragment = "signature", event.Delta.Signature
+	case "input_json_delta":
+		block.input.WriteString(event.Delta.PartialJSON)
+		return
+	case "citations_delta":
+		if len(event.Delta.Citation) != 0 {
+			raw, _ := json.Marshal([]json.RawMessage{event.Delta.Citation})
+			block.deltas["citations"] = append(block.deltas["citations"], raw)
+			return
+		}
+		fallthrough
+	default:
+		b.invalid = true
+		return
+	}
+	raw, _ := json.Marshal(fragment)
+	block.deltas[field] = append(block.deltas[field], raw)
+}
+
+func (b *messagesBlocks) stop(index int) {
+	if block := b.byIndex[index]; block != nil {
+		block.stopped = true
+	} else {
+		b.invalid = true
+	}
+}
+
+func (b messagesBlocks) content() []json.RawMessage {
+	if b.invalid {
+		return nil
+	}
+	blocks := make([]json.RawMessage, len(b.byIndex))
+	for i := range blocks {
+		block := b.byIndex[i]
+		if block == nil || !block.stopped {
+			return nil
+		}
+		for field, parts := range block.deltas {
+			if start, ok := block.fields[field]; ok {
+				parts = append([]json.RawMessage{start}, parts...)
+			}
+			block.fields[field] = joinReplay(parts)
+		}
+		if block.input.Len() > 0 {
+			input := json.RawMessage(block.input.String())
+			if !json.Valid(input) {
+				return nil
+			}
+			block.fields["input"] = input
+		}
+		blocks[i], _ = json.Marshal(block.fields)
+	}
+	return blocks
+}
