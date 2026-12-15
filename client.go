@@ -42,7 +42,7 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 	for _, m := range messages {
 		if m.replay != nil && m.replay.origin == originOf(ep) {
 			for _, item := range m.replay.items {
-				wireMessages = append(wireMessages, replayItem{item})
+				wireMessages = append(wireMessages, item)
 			}
 			continue
 		}
@@ -578,12 +578,9 @@ func postRequest(ctx context.Context, ep *Endpoint, body map[string]any) (*http.
 	return resp, started, nil
 }
 
-func responseError(ep *Endpoint, resp *http.Response, replaying bool) error {
+func responseError(ep *Endpoint, resp *http.Response) error {
 	if location := resp.Header.Get("Location"); resp.StatusCode >= 300 && resp.StatusCode < 400 && location != "" {
 		return fmt.Errorf("%s: %s: redirect not followed (Location: %q)", ep.Provider, resp.Status, location)
-	}
-	if replaying {
-		return fmt.Errorf("%s: HTTP %d: %s", ep.Provider, resp.StatusCode, backendDetail(true, ""))
 	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -635,14 +632,13 @@ func executionMetrics(id, model string, usage *apiUsage, elapsed time.Duration, 
 
 // Execute posts a buffered model request and retains response metadata.
 func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionResult, error) {
-	replaying := hasReplay(body)
 	resp, started, err := postRequest(ctx, ep, body)
 	if err != nil {
 		return ExecutionResult{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return ExecutionResult{}, responseError(ep, resp, replaying)
+		return ExecutionResult{}, responseError(ep, resp)
 	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -673,7 +669,7 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 		return ExecutionResult{
 			Text:    text.String(),
 			Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage.apiUsage(), elapsed, nil),
-			replay:  replayMessages(ep, resp, parsed.Content),
+			replay:  replayMessages(ep, parsed.Content),
 		}, nil
 	}
 
@@ -683,25 +679,25 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 			return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
 		}
 		if parsed.Error != nil {
-			return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, backendDetail(replaying, parsed.Error.Message))
+			return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, parsed.Error.Message)
 		}
 		if parsed.Status == "failed" {
 			return ExecutionResult{}, fmt.Errorf("%s: response failed", ep.Provider)
 		}
 		if parsed.Status == "incomplete" {
-			return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, backendDetail(replaying, parsed.incompleteReason()))
+			return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, parsed.incompleteReason())
 		}
 		text, refusal, hasText, err := parsed.messageOutput()
 		if err != nil {
 			return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
 		}
-		if err := responsesOutcome(ep.Provider, backendDetail(replaying && refusal != "", refusal), hasText); err != nil {
+		if err := responsesOutcome(ep.Provider, refusal, hasText); err != nil {
 			return ExecutionResult{}, err
 		}
 		return ExecutionResult{
 			Text:    text,
 			Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage.apiUsage(), elapsed, nil),
-			replay:  newReplyReplay(ep, resp, parsed.Output...),
+			replay:  newReplyReplay(ep, parsed.Output...),
 		}, nil
 	}
 
@@ -730,7 +726,7 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 				if _, ok := fields["role"]; !ok {
 					message = chatMessage(fields)
 				}
-				replay = newReplyReplay(ep, resp, message)
+				replay = newReplyReplay(ep, message)
 			}
 			return ExecutionResult{
 				Text:    reply.Content,
@@ -763,14 +759,13 @@ func enableStreaming(ep *Endpoint, body map[string]any, includeUsage bool) map[s
 // ExecuteStream writes content deltas as they arrive and returns the complete
 // text plus metadata. TTFT is measured at the first non-empty content delta.
 func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out io.Writer, includeUsage bool) (ExecutionResult, error) {
-	replaying := hasReplay(body)
 	resp, started, err := postRequest(ctx, ep, enableStreaming(ep, body, includeUsage))
 	if err != nil {
 		return ExecutionResult{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return ExecutionResult{}, responseError(ep, resp, replaying)
+		return ExecutionResult{}, responseError(ep, resp)
 	}
 
 	var text strings.Builder
@@ -824,7 +819,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if event.Error != nil {
-				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, backendDetail(replaying, event.Error.Message))
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, event.Error.Message)
 			}
 			if event.Type == "message_stop" {
 				responseCompleted = true
@@ -865,10 +860,10 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if event.Type == "error" {
-				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, backendDetail(replaying, event.Message))
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, event.Message)
 			}
 			if event.Response.Error != nil {
-				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, backendDetail(replaying, event.Response.Error.Message))
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, event.Response.Error.Message)
 			}
 			if event.Response.ID != "" {
 				id = event.Response.ID
@@ -893,7 +888,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			case "response.failed":
 				return ExecutionResult{}, fmt.Errorf("%s: response failed", ep.Provider)
 			case "response.incomplete":
-				return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, backendDetail(replaying, event.Response.incompleteReason()))
+				return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, event.Response.incompleteReason())
 			case "response.refusal.delta":
 				refusal.WriteString(event.Delta)
 			case "response.refusal.done":
@@ -915,7 +910,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if chunk.Error != nil {
-				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, backendDetail(replaying, chunk.Error.Message))
+				return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, chunk.Error.Message)
 			}
 			if chunk.ID != "" {
 				id = chunk.ID
@@ -970,19 +965,19 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			return ExecutionResult{}, err
 		}
 		id, model, usage = native.ID, native.Model, native.Usage.apiUsage()
-		replay = replayMessages(ep, resp, blocks.content())
+		replay = replayMessages(ep, blocks.content())
 	} else if api == apiResponses {
 		if !responseCompleted {
 			return ExecutionResult{}, fmt.Errorf("%s: stream ended before terminal response event", ep.Provider)
 		}
-		if err := responsesOutcome(ep.Provider, backendDetail(replaying && refusal.Len() > 0, refusal.String()), hasText); err != nil {
+		if err := responsesOutcome(ep.Provider, refusal.String(), hasText); err != nil {
 			return ExecutionResult{}, err
 		}
-		replay = newReplyReplay(ep, resp, responseOutput...)
+		replay = newReplyReplay(ep, responseOutput...)
 	} else if !responseCompleted {
 		return ExecutionResult{}, fmt.Errorf("%s: stream ended before [DONE] or a finish reason", ep.Provider)
 	} else {
-		replay = chat.complete(ep, resp)
+		replay = chat.complete(ep)
 	}
 	elapsed := time.Since(started)
 	return ExecutionResult{

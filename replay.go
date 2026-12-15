@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"net/http"
 	"slices"
 	"strings"
 )
@@ -20,33 +19,11 @@ type replyReplay struct {
 	items  []json.RawMessage
 }
 
-func newReplyReplay(ep *Endpoint, resp *http.Response, items ...json.RawMessage) *replyReplay {
-	if len(items) == 0 || resp.Request.Response != nil {
+func newReplyReplay(ep *Endpoint, items ...json.RawMessage) *replyReplay {
+	if len(items) == 0 {
 		return nil
 	}
 	return &replyReplay{originOf(ep), items}
-}
-
-type replayItem struct{ json.RawMessage }
-
-func hasReplay(body map[string]any) bool {
-	for _, key := range []string{"messages", "input"} {
-		items, _ := body[key].([]any)
-		for _, item := range items {
-			if _, ok := item.(replayItem); ok {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func backendDetail(replaying bool, detail string) string {
-	if replaying {
-		// A backend can echo private history in its diagnostics.
-		return "backend details withheld because the request replayed assistant history"
-	}
-	return detail
 }
 
 func chatMessage(fields map[string]json.RawMessage) json.RawMessage {
@@ -73,7 +50,7 @@ func (d replayDeltas) read(raw json.RawMessage) error {
 	return nil
 }
 
-func (d replayDeltas) complete(ep *Endpoint, resp *http.Response) *replyReplay {
+func (d replayDeltas) complete(ep *Endpoint) *replyReplay {
 	if len(d) == 0 {
 		return nil
 	}
@@ -85,7 +62,7 @@ func (d replayDeltas) complete(ep *Endpoint, resp *http.Response) *replyReplay {
 			fields[name] = joinReplay(parts)
 		}
 	}
-	return newReplyReplay(ep, resp, chatMessage(fields))
+	return newReplyReplay(ep, chatMessage(fields))
 }
 
 func joinReplay(parts []json.RawMessage) json.RawMessage {
@@ -123,12 +100,12 @@ func joinReplay(parts []json.RawMessage) json.RawMessage {
 	return raw
 }
 
-func replayMessages(ep *Endpoint, resp *http.Response, blocks []json.RawMessage) *replyReplay {
+func replayMessages(ep *Endpoint, blocks []json.RawMessage) *replyReplay {
 	if len(blocks) == 0 {
 		return nil
 	}
 	wire, _ := json.Marshal(map[string]any{"role": "assistant", "content": blocks})
-	return newReplyReplay(ep, resp, wire)
+	return newReplyReplay(ep, wire)
 }
 
 type messagesBlock struct {

@@ -90,9 +90,8 @@ and includes visible assistant replies. The CLI automatically replays Chat
 Completions assistant messages, Anthropic Messages content blocks, and Responses
 output items, including any reasoning, to the same provider, API, base URL, and
 model. If any of those differ or reusable output is unavailable, it sends only
-the visible text. Replay needs no setting and does not print reasoning.
-Requests carrying replay data do not follow redirects and withhold backend
-error details that might echo private history. Responses options such as
+the visible text. Replay needs no setting and does not add reasoning to CLI
+output. The CLI still shows backend error details. Responses options such as
 `store`, `include`, and `reasoning.context` come only from the prompt's config.
 
 Stdin is only read for the first file, while `--data` applies to every file. Only the
