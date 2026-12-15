@@ -396,12 +396,44 @@ func (r responsesResponse) incompleteReason() string {
 	return "unknown reason"
 }
 
+func (r responsesResponse) messageOutput() (text, refusal string, hasText bool) {
+	var reply, rejected strings.Builder
+	for _, item := range r.Output {
+		if item.Type != "message" {
+			continue
+		}
+		for _, part := range item.Content {
+			switch part.Type {
+			case "output_text":
+				hasText = true
+				reply.WriteString(part.Text)
+			case "refusal":
+				rejected.WriteString(part.Refusal)
+			}
+		}
+	}
+	return reply.String(), rejected.String(), hasText
+}
+
+func responsesOutcome(provider, refusal string, hasText bool) error {
+	if refusal != "" {
+		return fmt.Errorf("%s: model refused: %s", provider, refusal)
+	}
+	if !hasText {
+		return fmt.Errorf("%s: response contained no output text", provider)
+	}
+	return nil
+}
+
 type responsesStreamEvent struct {
 	Type     string            `json:"type"`
 	Delta    string            `json:"delta"`
 	Refusal  string            `json:"refusal"`
 	Message  string            `json:"message"`
 	Response responsesResponse `json:"response"`
+	Part     struct {
+		Type string `json:"type"`
+	} `json:"part"`
 }
 
 type messagesUsage struct {
@@ -623,31 +655,12 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 		if parsed.Status == "incomplete" {
 			return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, parsed.incompleteReason())
 		}
-		var text strings.Builder
-		var refusal strings.Builder
-		foundText := false
-		for _, item := range parsed.Output {
-			if item.Type != "message" {
-				continue
-			}
-			for _, content := range item.Content {
-				if content.Type == "output_text" {
-					foundText = true
-					text.WriteString(content.Text)
-				}
-				if content.Type == "refusal" {
-					refusal.WriteString(content.Refusal)
-				}
-			}
-		}
-		if refusal.Len() > 0 {
-			return ExecutionResult{}, fmt.Errorf("%s: model refused: %s", ep.Provider, refusal.String())
-		}
-		if !foundText {
-			return ExecutionResult{}, fmt.Errorf("%s: response contained no output text", ep.Provider)
+		text, refusal, hasText := parsed.messageOutput()
+		if err := responsesOutcome(ep.Provider, refusal, hasText); err != nil {
+			return ExecutionResult{}, err
 		}
 		return ExecutionResult{
-			Text:    text.String(),
+			Text:    text,
 			Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage.apiUsage(), elapsed, nil),
 		}, nil
 	}
@@ -711,7 +724,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	var ttft *time.Duration
 	var refusal strings.Builder
 	var native messagesResponse
-	hasNativeText := false
+	hasText := false
 	responseCompleted := false
 	api := ep.api()
 	const maxEventSize = 10 * 1024 * 1024
@@ -771,12 +784,12 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 				}
 			case "content_block_start":
 				if event.ContentBlock.Type == "text" {
-					hasNativeText = true
+					hasText = true
 					content = event.ContentBlock.Text
 				}
 			case "content_block_delta":
 				if event.Delta.Type == "text_delta" {
-					hasNativeText = true
+					hasText = true
 					content = event.Delta.Text
 				}
 			}
@@ -800,9 +813,14 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			if event.Response.Usage != nil {
 				usage = event.Response.Usage.apiUsage()
 			}
-			switch event.Type {
-			case "response.completed":
+			if event.Type == "response.completed" {
+				if !hasText {
+					_, _, hasText = event.Response.messageOutput()
+				}
 				responseCompleted = true
+				break
+			}
+			switch event.Type {
 			case "response.failed":
 				return ExecutionResult{}, fmt.Errorf("%s: response failed", ep.Provider)
 			case "response.incomplete":
@@ -815,7 +833,12 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 					refusal.WriteString(event.Refusal)
 				}
 			case "response.output_text.delta":
+				hasText = true
 				content = event.Delta
+			case "response.output_text.done":
+				hasText = true
+			case "response.content_part.added", "response.content_part.done":
+				hasText = hasText || event.Part.Type == "output_text"
 			}
 		} else {
 			var chunk streamResponse
@@ -864,7 +887,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		if !responseCompleted {
 			return ExecutionResult{}, fmt.Errorf("%s: stream ended before message_stop", ep.Provider)
 		}
-		if err := messagesOutcome(ep.Provider, native.StopReason, hasNativeText); err != nil {
+		if err := messagesOutcome(ep.Provider, native.StopReason, hasText); err != nil {
 			return ExecutionResult{}, err
 		}
 		id, model, usage = native.ID, native.Model, native.Usage.apiUsage()
@@ -872,8 +895,8 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		if !responseCompleted {
 			return ExecutionResult{}, fmt.Errorf("%s: stream ended before terminal response event", ep.Provider)
 		}
-		if refusal.Len() > 0 {
-			return ExecutionResult{}, fmt.Errorf("%s: model refused: %s", ep.Provider, refusal.String())
+		if err := responsesOutcome(ep.Provider, refusal.String(), hasText); err != nil {
+			return ExecutionResult{}, err
 		}
 	} else if !responseCompleted {
 		return ExecutionResult{}, fmt.Errorf("%s: stream ended before [DONE] or a finish reason", ep.Provider)

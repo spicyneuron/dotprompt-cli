@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildRequest(t *testing.T) {
@@ -929,6 +930,8 @@ func TestExecuteResponsesStream(t *testing.T) {
 		io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"hel"}`+"\n\n")
 		io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"lo"}`+"\n\n")
 		io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp-stream","model":"gpt-5","usage":{"input_tokens":4,"input_tokens_details":{"cached_tokens":2},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":1}}}}`+"\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
 	}))
 	defer server.Close()
 
@@ -937,7 +940,9 @@ func TestExecuteResponsesStream(t *testing.T) {
 		ProviderConfig: ProviderConfig{API: apiResponses, BaseURL: server.URL + "/v1"},
 	}
 	var output strings.Builder
-	result, err := ExecuteStream(context.Background(), ep, map[string]any{"model": "gpt-5"}, &output, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	result, err := ExecuteStream(ctx, ep, map[string]any{"model": "gpt-5"}, &output, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -970,6 +975,35 @@ func TestExecuteResponsesStreamOutcomes(t *testing.T) {
 		wantOutput string
 		wantErr    string
 	}{
+		{
+			name: "completed without output text",
+			events: `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning"}]}}
+
+`,
+			wantErr: "response contained no output text",
+		},
+		{
+			name: "completed with empty output text in response",
+			events: `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":""}]}]}}
+
+`,
+		},
+		{
+			name: "completed with empty output text event",
+			events: `data: {"type":"response.output_text.done","text":""}
+
+data: {"type":"response.completed"}
+
+`,
+		},
+		{
+			name: "completed with empty content part event",
+			events: `data: {"type":"response.content_part.added","part":{"type":"output_text","text":""}}
+
+data: {"type":"response.completed"}
+
+`,
+		},
 		{
 			name: "incomplete",
 			events: `data: {"type":"response.output_text.delta","delta":"partial"}
@@ -1022,8 +1056,12 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 				ProviderConfig: ProviderConfig{API: apiResponses, BaseURL: server.URL},
 			}
 			var output strings.Builder
-			_, err := ExecuteStream(context.Background(), ep, map[string]any{}, &output, true)
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+			result, err := ExecuteStream(context.Background(), ep, map[string]any{}, &output, true)
+			if tt.wantErr == "" {
+				if err != nil || result.Text != tt.wantOutput || result.Metrics.TTFTMilliseconds != nil {
+					t.Fatalf("result = %+v, error = %v", result, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
 			}
 			if output.String() != tt.wantOutput {
