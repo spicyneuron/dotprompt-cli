@@ -882,6 +882,39 @@ func TestExecuteStream(t *testing.T) {
 	}
 }
 
+func TestExecuteStreamEventFraming(t *testing.T) {
+	for _, tc := range []struct {
+		name, end, wantErr string
+	}{
+		{name: "blank line dispatches DONE", end: "\r\n\r\n"},
+		{name: "EOF discards DONE with newline", end: "\n", wantErr: "stream ended before [DONE] or a finish reason"},
+		{name: "EOF discards DONE without newline", wantErr: "stream ended before [DONE] or a finish reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "data: {\"choices\":[\r\n: keepalive\r\ndata: {\"delta\":{\"content\":\"hello\"}}]}\r\n\r\n")
+				io.WriteString(w, "data: [DONE]"+tc.end)
+			}))
+			defer server.Close()
+
+			ep := &Endpoint{Provider: "test", ProviderConfig: ProviderConfig{BaseURL: server.URL}}
+			var output strings.Builder
+			result, err := ExecuteStream(context.Background(), ep, map[string]any{}, &output, false)
+			if tc.wantErr == "" {
+				if err != nil || result.Text != "hello" {
+					t.Fatalf("result = %q, error = %v", result.Text, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want it to contain %q", err, tc.wantErr)
+			}
+			if output.String() != "hello" {
+				t.Errorf("streamed output = %q, want hello", output.String())
+			}
+		})
+	}
+}
+
 func TestExecuteResponsesStream(t *testing.T) {
 	var gotPath string
 	var gotBody map[string]any

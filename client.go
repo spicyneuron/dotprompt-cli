@@ -714,21 +714,32 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	hasNativeText := false
 	responseCompleted := false
 	api := ep.api()
+	const maxEventSize = 10 * 1024 * 1024
 	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), maxEventSize)
+	var fields []byte
 	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data:") {
+		line := scanner.Bytes()
+		if len(line) != 0 {
+			if value, ok := bytes.CutPrefix(line, []byte("data:")); ok || bytes.Equal(line, []byte("data")) {
+				value = bytes.TrimPrefix(value, []byte(" "))
+				if len(fields)+len(value)+1 > maxEventSize {
+					return ExecutionResult{}, fmt.Errorf("%s: stream event exceeds %d bytes", ep.Provider, maxEventSize)
+				}
+				fields = append(append(fields, value...), '\n')
+			}
 			continue
 		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "[DONE]" {
+		// Only a blank line dispatches an event, even at EOF.
+		data := bytes.TrimSpace(fields)
+		fields = fields[:0]
+		if bytes.Equal(data, []byte("[DONE]")) {
 			if api == apiChatCompletions {
 				responseCompleted = true
 			}
 			break
 		}
-		if data == "" {
+		if len(data) == 0 {
 			continue
 		}
 
@@ -738,7 +749,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			// message_delta usage is cumulative but may omit fields, so decode
 			// it over the usage seen so far.
 			event := messagesStreamEvent{Usage: native.Usage}
-			if err := json.Unmarshal([]byte(data), &event); err != nil {
+			if err := json.Unmarshal(data, &event); err != nil {
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if event.Error != nil {
@@ -771,7 +782,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			}
 		} else if api == apiResponses {
 			var event responsesStreamEvent
-			if err := json.Unmarshal([]byte(data), &event); err != nil {
+			if err := json.Unmarshal(data, &event); err != nil {
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if event.Type == "error" {
@@ -808,7 +819,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			}
 		} else {
 			var chunk streamResponse
-			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			if err := json.Unmarshal(data, &chunk); err != nil {
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if chunk.Error != nil {
