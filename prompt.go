@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -54,7 +55,6 @@ type renderControl struct {
 }
 
 var (
-	roleName       = regexp.MustCompile(`^[a-z]+$`)
 	frontmatterEnd = regexp.MustCompile(`(?m)^---[ \t]*$`)
 )
 
@@ -122,15 +122,15 @@ func (p *Prompt) render(data map[string]any, history []Message) ([]Message, erro
 		return raymond.SafeString(token)
 	}
 	tpl.RegisterHelper("role", func(name string) raymond.SafeString {
-		if !roleName.MatchString(name) {
-			return raymond.SafeString("<<<dotprompt:role:" + name + ">>>")
+		if name == "" {
+			panic(errors.New("{{role}} requires a name")) // raymond returns it from Exec
 		}
 		return emit(renderControl{role: name})
 	})
 	tpl.RegisterHelper("media", func(options *raymond.Options) raymond.SafeString {
 		ref := options.HashStr("url")
-		if ref == "" || strings.Contains(ref, ">") {
-			return raymond.SafeString("<<<dotprompt:media:" + ref + ">>>")
+		if ref == "" {
+			panic(errors.New("{{media}} requires a url"))
 		}
 		return emit(renderControl{media: ref})
 	})

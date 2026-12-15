@@ -169,6 +169,16 @@ func TestRender(t *testing.T) {
 			wantErr:  "no content",
 		},
 		{
+			name:     "role helper requires a name",
+			template: `{{role ""}}Hi`,
+			wantErr:  "{{role}} requires a name",
+		},
+		{
+			name:     "media helper requires a url",
+			template: `Look: {{media url=photo}}`,
+			wantErr:  "{{media}} requires a url",
+		},
+		{
 			name:     "template syntax error",
 			template: "{{#if}}",
 			wantErr:  "template error",
