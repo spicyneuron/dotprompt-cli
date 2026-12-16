@@ -655,13 +655,13 @@ func TestBuildRequestInvalidOutputFormat(t *testing.T) {
 }
 
 func TestExecute(t *testing.T) {
-	var gotAuth, gotHeader, gotPath string
+	var gotAuth, gotHeader, gotURI string
 	var gotBody map[string]any
 	// TLS server with a self-signed cert exercises InsecureSkipVerify too.
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		gotHeader = r.Header.Get("X-Test")
-		gotPath = r.URL.Path
+		gotURI = r.RequestURI
 		json.NewDecoder(r.Body).Decode(&gotBody)
 		w.Header().Set("Content-Type", "application/json")
 		// The inconsistent reported total proves that metrics normalize it
@@ -689,7 +689,7 @@ func TestExecute(t *testing.T) {
 		Provider: "test",
 		Model:    "utility",
 		ProviderConfig: ProviderConfig{
-			BaseURL:            server.URL + "/v1/", // trailing slash is tolerated
+			BaseURL:            server.URL + "/proxy%2Froute/v1/?api-version=fixture&tag=a%2fb",
 			APIKey:             "sk-test",
 			Headers:            map[string]string{"X-Test": "yes"},
 			InsecureSkipVerify: true,
@@ -704,8 +704,8 @@ func TestExecute(t *testing.T) {
 	if result.Text != "pong" {
 		t.Errorf("text = %q", result.Text)
 	}
-	if gotPath != "/v1/chat/completions" {
-		t.Errorf("path = %q", gotPath)
+	if want := "/proxy%2Froute/v1/chat/completions?api-version=fixture&tag=a%2fb"; gotURI != want {
+		t.Errorf("request URI = %q, want %q", gotURI, want)
 	}
 	if gotAuth != "Bearer sk-test" {
 		t.Errorf("auth = %q", gotAuth)

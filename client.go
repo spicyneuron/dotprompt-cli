@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -517,11 +518,12 @@ func postRequest(ctx context.Context, ep *Endpoint, body map[string]any) (*http.
 	case apiMessages:
 		path = "/messages"
 	}
-	url := strings.TrimSuffix(ep.BaseURL, "/") + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.BaseURL, bytes.NewReader(payload))
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	req.URL.RawPath = strings.TrimSuffix(req.URL.EscapedPath(), "/") + path
+	req.URL.Path, _ = url.PathUnescape(req.URL.RawPath) // EscapedPath and the suffix have valid escapes.
 	req.Header.Set("Content-Type", "application/json")
 	if api == apiMessages {
 		req.Header.Set("anthropic-version", "2023-06-01")
