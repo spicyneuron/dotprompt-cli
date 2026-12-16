@@ -70,7 +70,9 @@ func TestRunChatReplay(t *testing.T) {
 func TestStreamReplay(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		io.WriteString(w, `data: {"choices":[{"index":1,"delta":{"reasoning_content":"wrong"}},{"index":0,"delta":{"reasoning_content":"hid","reasoning_details":[{"id":1},{"id":2}],"opaque":{"id":3},"empty":null}}]}
+		io.WriteString(w, `data: {"choices":[{"index":1,"delta":{"reasoning_content":"wrong"}},
+: comment inside a multiline event
+data: {"index":0,"delta":{"reasoning_content":"hid","reasoning_details":[{"id":1},{"id":2}],"opaque":{"id":3},"empty":null}}]}
 
 data: {"choices":[{"index":0,"delta":{"reasoning_content":"den","reasoning_details":[{"id":4}],"content":"Draft"}}]}
 
@@ -172,7 +174,7 @@ func TestResponsesReplay(t *testing.T) {
 				if mode == "missing output" {
 					response = `{"status":"completed"}`
 				}
-				io.WriteString(w, "data: "+`{"type":"response.completed","response":`+response+`}`+"\n\n")
+				io.WriteString(w, "data: "+`{"type":"response.completed",`+"\ndata: "+`"response":`+response+`}`+"\n\n")
 			}))
 			defer server.Close()
 			ep := &Endpoint{Provider: "test", Model: "one", ProviderConfig: ProviderConfig{API: apiResponses, BaseURL: server.URL}}
@@ -213,6 +215,53 @@ func TestResponsesReplay(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunResponsesReplayWithStoreFalse(t *testing.T) {
+	const reasoning = `{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"}`
+	const assistant = `{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Draft","annotations":[]}]}`
+	const first = `{"role":"user","content":"Write a draft."}`
+	const next = `{"role":"user","content":"Revise it."}`
+	requests := make(chan json.RawMessage, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Input []json.RawMessage
+		}
+		body, err := io.ReadAll(r.Body)
+		if err == nil {
+			err = json.Unmarshal(body, &request)
+		}
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		requests <- body
+		if len(request.Input) == 1 {
+			io.WriteString(w, `{"status":"completed","output":[`+reasoning+`,`+assistant+`]}`)
+			return
+		}
+		io.WriteString(w, `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Revised"}]}]}`)
+	}))
+	defer server.Close()
+	cfg := &Config{DefaultModel: "test/one", Providers: map[string]ProviderConfig{
+		"test": {API: apiResponses, BaseURL: server.URL},
+	}}
+	const frontmatter = "---\nconfig:\n  store: false\n---\n"
+	opts := &options{promptPaths: []string{
+		writePrompt(t, frontmatter+"Write a draft."),
+		writePrompt(t, frontmatter+"{{history}}\nRevise it."),
+	}}
+	var out bytes.Buffer
+	if err := runChat(opts, cfg, "", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("got %d requests, want 2", len(requests))
+	}
+	const prefix = `{"model":"one","store":false,"input":[`
+	checkReplayJSON(t, <-requests, prefix+first+`]}`)
+	checkReplayJSON(t, <-requests, prefix+first+`,`+reasoning+`,`+assistant+`,`+next+`]}`)
 }
 
 func TestReplayKeepsCLIErrorFreeOfReasoning(t *testing.T) {

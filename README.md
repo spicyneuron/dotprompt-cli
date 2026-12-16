@@ -94,6 +94,13 @@ the visible text. Replay needs no setting and does not add reasoning to CLI
 output. The CLI still shows backend error details. Responses options such as
 `store`, `include`, and `reasoning.context` come only from the prompt's config.
 
+For [stateless OpenAI Responses replay](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses)
+with `store: false`, the backend must return `encrypted_content` on reasoning
+items. OpenAI documents this for stateless requests. A compatible backend may
+require `config.include: [reasoning.encrypted_content]` on the prompt that
+produces those items. Without encrypted content, a backend may reject replay of
+an unstored reasoning item. The CLI does not add `include` or drop those items.
+
 Stdin is only read for the first file, while `--data` applies to every file. Only the
 final reply goes to stdout by default. `--stream` streams the final reply.
 Use `--json` to see every completed turn and its metrics. A failed turn stops the run.
