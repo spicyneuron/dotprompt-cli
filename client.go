@@ -300,14 +300,31 @@ type ExecutionResult struct {
 	Metrics Metrics
 }
 
+type chatReply struct {
+	Content string  `json:"content"`
+	Refusal *string `json:"refusal"`
+}
+
+func chatOutcome(provider, finishReason string, reply chatReply) error {
+	if reply.Refusal != nil {
+		return fmt.Errorf("%s: model refused", provider)
+	}
+	switch finishReason {
+	case "length":
+		return fmt.Errorf("%s: response incomplete: %s", provider, finishReason)
+	case "content_filter":
+		return fmt.Errorf("%s: response blocked by content filter (%s)", provider, finishReason)
+	}
+	return nil
+}
+
 type chatResponse struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
-		Index   int `json:"index"`
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
+		Index        int       `json:"index"`
+		FinishReason string    `json:"finish_reason"`
+		Message      chatReply `json:"message"`
 	} `json:"choices"`
 	Usage *apiUsage `json:"usage"`
 	Error *struct {
@@ -319,11 +336,9 @@ type streamResponse struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
-		Index        int    `json:"index"`
-		FinishReason string `json:"finish_reason"`
-		Delta        struct {
-			Content string `json:"content"`
-		} `json:"delta"`
+		Index        int       `json:"index"`
+		FinishReason string    `json:"finish_reason"`
+		Delta        chatReply `json:"delta"`
 	} `json:"choices"`
 	Usage *apiUsage `json:"usage"`
 	Error *struct {
@@ -381,12 +396,44 @@ func (r responsesResponse) incompleteReason() string {
 	return "unknown reason"
 }
 
+func (r responsesResponse) messageOutput() (text, refusal string, hasText bool) {
+	var reply, rejected strings.Builder
+	for _, item := range r.Output {
+		if item.Type != "message" {
+			continue
+		}
+		for _, part := range item.Content {
+			switch part.Type {
+			case "output_text":
+				hasText = true
+				reply.WriteString(part.Text)
+			case "refusal":
+				rejected.WriteString(part.Refusal)
+			}
+		}
+	}
+	return reply.String(), rejected.String(), hasText
+}
+
+func responsesOutcome(provider, refusal string, hasText bool) error {
+	if refusal != "" {
+		return fmt.Errorf("%s: model refused: %s", provider, refusal)
+	}
+	if !hasText {
+		return fmt.Errorf("%s: response contained no output text", provider)
+	}
+	return nil
+}
+
 type responsesStreamEvent struct {
 	Type     string            `json:"type"`
 	Delta    string            `json:"delta"`
 	Refusal  string            `json:"refusal"`
 	Message  string            `json:"message"`
 	Response responsesResponse `json:"response"`
+	Part     struct {
+		Type string `json:"type"`
+	} `json:"part"`
 }
 
 type messagesUsage struct {
@@ -609,39 +656,28 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 		if parsed.Status == "incomplete" {
 			return ExecutionResult{}, fmt.Errorf("%s: response incomplete: %s", ep.Provider, parsed.incompleteReason())
 		}
-		var text strings.Builder
-		var refusal strings.Builder
-		foundText := false
-		for _, item := range parsed.Output {
-			if item.Type != "message" {
-				continue
-			}
-			for _, content := range item.Content {
-				if content.Type == "output_text" {
-					foundText = true
-					text.WriteString(content.Text)
-				}
-				if content.Type == "refusal" {
-					refusal.WriteString(content.Refusal)
-				}
-			}
-		}
-		if refusal.Len() > 0 {
-			return ExecutionResult{}, fmt.Errorf("%s: model refused: %s", ep.Provider, refusal.String())
-		}
-		if !foundText {
-			return ExecutionResult{}, fmt.Errorf("%s: response contained no output text", ep.Provider)
+		text, refusal, hasText := parsed.messageOutput()
+		if err := responsesOutcome(ep.Provider, refusal, hasText); err != nil {
+			return ExecutionResult{}, err
 		}
 		return ExecutionResult{
-			Text:    text.String(),
+			Text:    text,
 			Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage.apiUsage(), elapsed, nil),
 		}, nil
 	}
 
 	var parsed chatResponse
-	json.Unmarshal(raw, &parsed) // best effort; failures surface as errors below
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return ExecutionResult{}, fmt.Errorf("%s: invalid response: %w", ep.Provider, err)
+	}
+	if parsed.Error != nil {
+		return ExecutionResult{}, fmt.Errorf("%s: %s", ep.Provider, parsed.Error.Message)
+	}
 	for _, choice := range parsed.Choices {
 		if choice.Index == 0 {
+			if err := chatOutcome(ep.Provider, choice.FinishReason, choice.Message); err != nil {
+				return ExecutionResult{}, err
+			}
 			return ExecutionResult{
 				Text:    choice.Message.Content,
 				Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage, elapsed, nil),
@@ -658,13 +694,11 @@ func enableStreaming(ep *Endpoint, body map[string]any, includeUsage bool) map[s
 	}
 	streamBody["stream"] = true
 	if includeUsage && ep.api() == apiChatCompletions {
-		streamOptions := map[string]any{"include_usage": true}
-		if configured, ok := body["stream_options"].(map[string]any); ok {
-			streamOptions = make(map[string]any, len(configured)+1)
-			for key, value := range configured {
-				streamOptions[key] = value
-			}
-			streamOptions["include_usage"] = true
+		configured, _ := body["stream_options"].(map[string]any)
+		streamOptions := make(map[string]any, len(configured)+1)
+		streamOptions["include_usage"] = true
+		for key, value := range configured {
+			streamOptions[key] = value
 		}
 		streamBody["stream_options"] = streamOptions
 	}
@@ -689,33 +723,45 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	var ttft *time.Duration
 	var refusal strings.Builder
 	var native messagesResponse
-	hasNativeText := false
+	hasText := false
 	responseCompleted := false
 	api := ep.api()
+	const maxEventSize = 10 * 1024 * 1024
 	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), maxEventSize)
+	var fields []byte
 	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data:") {
+		line := scanner.Bytes()
+		if len(line) != 0 {
+			if value, ok := bytes.CutPrefix(line, []byte("data:")); ok || bytes.Equal(line, []byte("data")) {
+				value = bytes.TrimPrefix(value, []byte(" "))
+				if len(fields)+len(value)+1 > maxEventSize {
+					return ExecutionResult{}, fmt.Errorf("%s: stream event exceeds %d bytes", ep.Provider, maxEventSize)
+				}
+				fields = append(append(fields, value...), '\n')
+			}
 			continue
 		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "[DONE]" {
+		// Only a blank line dispatches an event, even at EOF.
+		data := bytes.TrimSpace(fields)
+		fields = fields[:0]
+		if bytes.Equal(data, []byte("[DONE]")) {
 			if api == apiChatCompletions {
 				responseCompleted = true
 			}
 			break
 		}
-		if data == "" {
+		if len(data) == 0 {
 			continue
 		}
 
 		var content string
+		var outcome error
 		if api == apiMessages {
 			// message_delta usage is cumulative but may omit fields, so decode
 			// it over the usage seen so far.
 			event := messagesStreamEvent{Usage: native.Usage}
-			if err := json.Unmarshal([]byte(data), &event); err != nil {
+			if err := json.Unmarshal(data, &event); err != nil {
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if event.Error != nil {
@@ -737,18 +783,18 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 				}
 			case "content_block_start":
 				if event.ContentBlock.Type == "text" {
-					hasNativeText = true
+					hasText = true
 					content = event.ContentBlock.Text
 				}
 			case "content_block_delta":
 				if event.Delta.Type == "text_delta" {
-					hasNativeText = true
+					hasText = true
 					content = event.Delta.Text
 				}
 			}
 		} else if api == apiResponses {
 			var event responsesStreamEvent
-			if err := json.Unmarshal([]byte(data), &event); err != nil {
+			if err := json.Unmarshal(data, &event); err != nil {
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if event.Type == "error" {
@@ -766,9 +812,14 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			if event.Response.Usage != nil {
 				usage = event.Response.Usage.apiUsage()
 			}
-			switch event.Type {
-			case "response.completed":
+			if event.Type == "response.completed" {
+				if !hasText {
+					_, _, hasText = event.Response.messageOutput()
+				}
 				responseCompleted = true
+				break
+			}
+			switch event.Type {
 			case "response.failed":
 				return ExecutionResult{}, fmt.Errorf("%s: response failed", ep.Provider)
 			case "response.incomplete":
@@ -781,11 +832,16 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 					refusal.WriteString(event.Refusal)
 				}
 			case "response.output_text.delta":
+				hasText = true
 				content = event.Delta
+			case "response.output_text.done":
+				hasText = true
+			case "response.content_part.added", "response.content_part.done":
+				hasText = hasText || event.Part.Type == "output_text"
 			}
 		} else {
 			var chunk streamResponse
-			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			if err := json.Unmarshal(data, &chunk); err != nil {
 				return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 			}
 			if chunk.Error != nil {
@@ -803,22 +859,25 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			for _, choice := range chunk.Choices {
 				if choice.Index == 0 {
 					content = choice.Delta.Content
+					outcome = chatOutcome(ep.Provider, choice.FinishReason, choice.Delta)
 					responseCompleted = responseCompleted || choice.FinishReason != ""
 					break
 				}
 			}
 		}
-		if content == "" {
-			continue
+		if content != "" {
+			if ttft == nil {
+				first := time.Since(started)
+				ttft = &first
+			}
+			if _, err := io.WriteString(out, content); err != nil {
+				return ExecutionResult{}, err
+			}
+			text.WriteString(content)
 		}
-		if ttft == nil {
-			first := time.Since(started)
-			ttft = &first
+		if outcome != nil {
+			return ExecutionResult{}, outcome
 		}
-		if _, err := io.WriteString(out, content); err != nil {
-			return ExecutionResult{}, err
-		}
-		text.WriteString(content)
 	}
 	if err := scanner.Err(); err != nil {
 		return ExecutionResult{}, fmt.Errorf("%s: %w", ep.Provider, err)
@@ -827,7 +886,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		if !responseCompleted {
 			return ExecutionResult{}, fmt.Errorf("%s: stream ended before message_stop", ep.Provider)
 		}
-		if err := messagesOutcome(ep.Provider, native.StopReason, hasNativeText); err != nil {
+		if err := messagesOutcome(ep.Provider, native.StopReason, hasText); err != nil {
 			return ExecutionResult{}, err
 		}
 		id, model, usage = native.ID, native.Model, native.Usage.apiUsage()
@@ -835,8 +894,8 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		if !responseCompleted {
 			return ExecutionResult{}, fmt.Errorf("%s: stream ended before terminal response event", ep.Provider)
 		}
-		if refusal.Len() > 0 {
-			return ExecutionResult{}, fmt.Errorf("%s: model refused: %s", ep.Provider, refusal.String())
+		if err := responsesOutcome(ep.Provider, refusal.String(), hasText); err != nil {
+			return ExecutionResult{}, err
 		}
 	} else if !responseCompleted {
 		return ExecutionResult{}, fmt.Errorf("%s: stream ended before [DONE] or a finish reason", ep.Provider)

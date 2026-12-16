@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildRequest(t *testing.T) {
@@ -669,8 +670,8 @@ func TestExecute(t *testing.T) {
 			"id":"chatcmpl-test",
 			"model":"utility",
 			"choices":[
-				{"index":1,"message":{"role":"assistant","content":"other"}},
-				{"index":0,"message":{"role":"assistant","content":"pong"}}
+				{"index":1,"message":{"role":"assistant","content":"other"},"finish_reason":"length"},
+				{"index":0,"message":{"role":"assistant","content":"pong","refusal":null}}
 			],
 			"usage":{
 				"prompt_tokens":2,
@@ -859,7 +860,7 @@ func TestExecuteStream(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, "data: {\"id\":\"chatcmpl-stream\",\"model\":\"utility\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n")
-		io.WriteString(w, "data: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"ot\"}},{\"index\":0,\"delta\":{\"content\":\"hel\"}}]}\n\n")
+		io.WriteString(w, `data: {"choices":[{"index":1,"delta":{"content":"ot"},"finish_reason":"content_filter"},{"index":0,"delta":{"content":"hel","refusal":null}}]}`+"\n\n")
 		io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"}},{\"index\":1,\"delta\":{\"content\":\"her\"}}]}\n\n")
 		io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}\n\n")
 		io.WriteString(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6,\"prompt_tokens_details\":{\"cached_tokens\":2},\"completion_tokens_details\":{\"reasoning_tokens\":1},\"cost\":0}}\n\n")
@@ -899,6 +900,39 @@ func TestExecuteStream(t *testing.T) {
 	}
 }
 
+func TestExecuteStreamEventFraming(t *testing.T) {
+	for _, tc := range []struct {
+		name, end, wantErr string
+	}{
+		{name: "blank line dispatches DONE", end: "\r\n\r\n"},
+		{name: "EOF discards DONE with newline", end: "\n", wantErr: "stream ended before [DONE] or a finish reason"},
+		{name: "EOF discards DONE without newline", wantErr: "stream ended before [DONE] or a finish reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "data: {\"choices\":[\r\n: keepalive\r\ndata: {\"delta\":{\"content\":\"hello\"}}]}\r\n\r\n")
+				io.WriteString(w, "data: [DONE]"+tc.end)
+			}))
+			defer server.Close()
+
+			ep := &Endpoint{Provider: "test", ProviderConfig: ProviderConfig{BaseURL: server.URL}}
+			var output strings.Builder
+			result, err := ExecuteStream(context.Background(), ep, map[string]any{}, &output, false)
+			if tc.wantErr == "" {
+				if err != nil || result.Text != "hello" {
+					t.Fatalf("result = %q, error = %v", result.Text, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want it to contain %q", err, tc.wantErr)
+			}
+			if output.String() != "hello" {
+				t.Errorf("streamed output = %q, want hello", output.String())
+			}
+		})
+	}
+}
+
 func TestExecuteResponsesStream(t *testing.T) {
 	var gotPath string
 	var gotBody map[string]any
@@ -913,6 +947,8 @@ func TestExecuteResponsesStream(t *testing.T) {
 		io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"hel"}`+"\n\n")
 		io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"lo"}`+"\n\n")
 		io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp-stream","model":"gpt-5","usage":{"input_tokens":4,"input_tokens_details":{"cached_tokens":2},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":1}}}}`+"\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
 	}))
 	defer server.Close()
 
@@ -921,7 +957,9 @@ func TestExecuteResponsesStream(t *testing.T) {
 		ProviderConfig: ProviderConfig{API: apiResponses, BaseURL: server.URL + "/v1"},
 	}
 	var output strings.Builder
-	result, err := ExecuteStream(context.Background(), ep, map[string]any{"model": "gpt-5"}, &output, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	result, err := ExecuteStream(ctx, ep, map[string]any{"model": "gpt-5"}, &output, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -954,6 +992,35 @@ func TestExecuteResponsesStreamOutcomes(t *testing.T) {
 		wantOutput string
 		wantErr    string
 	}{
+		{
+			name: "completed without output text",
+			events: `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning"}]}}
+
+`,
+			wantErr: "response contained no output text",
+		},
+		{
+			name: "completed with empty output text in response",
+			events: `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":""}]}]}}
+
+`,
+		},
+		{
+			name: "completed with empty output text event",
+			events: `data: {"type":"response.output_text.done","text":""}
+
+data: {"type":"response.completed"}
+
+`,
+		},
+		{
+			name: "completed with empty content part event",
+			events: `data: {"type":"response.content_part.added","part":{"type":"output_text","text":""}}
+
+data: {"type":"response.completed"}
+
+`,
+		},
 		{
 			name: "incomplete",
 			events: `data: {"type":"response.output_text.delta","delta":"partial"}
@@ -1006,8 +1073,12 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 				ProviderConfig: ProviderConfig{API: apiResponses, BaseURL: server.URL},
 			}
 			var output strings.Builder
-			_, err := ExecuteStream(context.Background(), ep, map[string]any{}, &output, true)
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+			result, err := ExecuteStream(context.Background(), ep, map[string]any{}, &output, true)
+			if tt.wantErr == "" {
+				if err != nil || result.Text != tt.wantOutput || result.Metrics.TTFTMilliseconds != nil {
+					t.Fatalf("result = %+v, error = %v", result, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
 			}
 			if output.String() != tt.wantOutput {
@@ -1018,15 +1089,26 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 }
 
 func TestEnableStreamingPreservesOptions(t *testing.T) {
-	originalOptions := map[string]any{"continuous_usage_stats": true}
-	body := map[string]any{"stream_options": originalOptions}
-	streamBody := enableStreaming(&Endpoint{}, body, true)
-	got := streamBody["stream_options"].(map[string]any)
-	if got["continuous_usage_stats"] != true || got["include_usage"] != true {
-		t.Errorf("stream_options = %#v", got)
-	}
-	if _, changed := originalOptions["include_usage"]; changed {
-		t.Error("enableStreaming mutated the original request")
+	for _, tc := range []struct {
+		name string
+		opts map[string]any
+		want bool
+	}{
+		{name: "default", opts: map[string]any{"continuous_usage_stats": true}, want: true},
+		{name: "explicit false", opts: map[string]any{"continuous_usage_stats": true, "include_usage": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"stream_options": tc.opts}
+			before, set := tc.opts["include_usage"]
+			streamBody := enableStreaming(&Endpoint{}, body, true)
+			got := streamBody["stream_options"].(map[string]any)
+			if got["continuous_usage_stats"] != true || got["include_usage"] != tc.want {
+				t.Errorf("stream_options = %#v", got)
+			}
+			if after, ok := tc.opts["include_usage"]; after != before || ok != set {
+				t.Error("enableStreaming mutated the original request")
+			}
+		})
 	}
 }
 

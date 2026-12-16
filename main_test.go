@@ -279,6 +279,80 @@ func TestRunChatJSON(t *testing.T) {
 	}
 }
 
+func TestRunChatJSONFailedReplies(t *testing.T) {
+	for _, tc := range []struct {
+		name, buffered, streamed, wantErr string
+	}{
+		{
+			name:     "length",
+			buffered: `{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}`,
+			streamed: `{"choices":[{"finish_reason":"length"}]}`,
+			wantErr:  "response incomplete: length",
+		},
+		{
+			name:     "content filter",
+			buffered: `{"choices":[{"message":{"content":"partial"},"finish_reason":"content_filter"}]}`,
+			streamed: `{"choices":[{"finish_reason":"content_filter"}]}`,
+			wantErr:  "content_filter",
+		},
+		{
+			name:     "refusal",
+			buffered: `{"choices":[{"message":{"refusal":"I cannot help."},"finish_reason":"stop"}]}`,
+			streamed: `{"choices":[{"delta":{"refusal":"I cannot help."}}]}`,
+			wantErr:  "model refused",
+		},
+		{
+			name:     "invalid buffered reply",
+			buffered: `{"choices":[{"message":{"content":42}}]}`,
+			wantErr:  "invalid response",
+		},
+		{
+			name:     "provider error in buffered reply",
+			buffered: `{"error":{"message":"fixture backend rejected the request"}}`,
+			wantErr:  "fixture backend rejected the request",
+		},
+	} {
+		for _, stream := range []bool{false, true} {
+			if stream && tc.streamed == "" {
+				continue
+			}
+			mode := "buffered"
+			if stream {
+				mode = "streamed"
+			}
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if stream {
+						w.Header().Set("Content-Type", "text/event-stream")
+						io.WriteString(w, `data: {"choices":[{"delta":{"content":"partial"}}]}`+"\n\n")
+						io.WriteString(w, "data: "+tc.streamed+"\n\ndata: [DONE]\n\n")
+					} else {
+						io.WriteString(w, tc.buffered)
+					}
+				}))
+				defer server.Close()
+
+				cfg := &Config{DefaultModel: "local/test", Providers: map[string]ProviderConfig{
+					"local": {BaseURL: server.URL},
+				}}
+				opts := &options{promptPaths: []string{writePrompt(t, "Reply.")}, jsonOutput: true, stream: stream}
+				var out bytes.Buffer
+				err := runChat(opts, cfg, "", nil, &out)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("error = %v, want it to contain %q", err, tc.wantErr)
+				}
+				want := ""
+				if stream {
+					want = `{"type":"delta","turn":1,"text":"partial"}` + "\n"
+				}
+				if out.String() != want {
+					t.Errorf("output = %q, want %q", out.String(), want)
+				}
+			})
+		}
+	}
+}
+
 func TestRunChatRejectsInvalidOutputSchema(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("invalid output schema reached the provider")
