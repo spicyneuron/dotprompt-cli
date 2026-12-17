@@ -296,6 +296,18 @@ func TestRunChatJSONFailedReplies(t *testing.T) {
 			wantErr:  "content_filter",
 		},
 		{
+			name:     "tool_calls",
+			buffered: `{"choices":[{"message":{"content":null},"finish_reason":"tool_calls"}]}`,
+			streamed: `{"choices":[{"finish_reason":"tool_calls"}]}`,
+			wantErr:  "tool calling is not supported",
+		},
+		{
+			name:     "function_call",
+			buffered: `{"choices":[{"message":{"content":null},"finish_reason":"function_call"}]}`,
+			streamed: `{"choices":[{"finish_reason":"function_call"}]}`,
+			wantErr:  "tool calling is not supported",
+		},
+		{
 			name:     "refusal",
 			buffered: `{"choices":[{"message":{"refusal":"I cannot help."},"finish_reason":"stop"}]}`,
 			streamed: `{"choices":[{"delta":{"refusal":"I cannot help."}}]}`,
