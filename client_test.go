@@ -1009,6 +1009,15 @@ data: {"type":"response.completed","response":{"output":[{"type":"message","cont
 			wantOutput: "answer",
 		},
 		{
+			name: "empty final output preserves deltas",
+			events: `data: {"type":"response.output_text.delta","delta":"answer"}
+
+data: {"type":"response.completed","response":{"output":[]}}
+
+`,
+			wantOutput: "answer",
+		},
+		{
 			name: "final response adds missing text",
 			events: `data: {"type":"response.output_text.delta","delta":"an"}
 

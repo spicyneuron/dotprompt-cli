@@ -881,7 +881,7 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			case "response.completed":
 				sent := text.String()
 				reply, rejected := sent, refusal.String()
-				if event.Response.Output != nil {
+				if len(event.Response.Output) > 0 {
 					finalText, finalRefusal, finalHasText, err := event.Response.messageOutput()
 					if err != nil {
 						return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
