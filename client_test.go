@@ -993,6 +993,51 @@ func TestExecuteResponsesStreamOutcomes(t *testing.T) {
 		wantErr    string
 	}{
 		{
+			name: "text only in final response",
+			events: `data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}]}}
+
+`,
+			wantOutput: "answer",
+		},
+		{
+			name: "final response repeats deltas",
+			events: `data: {"type":"response.output_text.delta","delta":"answer"}
+
+data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}]}}
+
+`,
+			wantOutput: "answer",
+		},
+		{
+			name: "final response adds missing text",
+			events: `data: {"type":"response.output_text.delta","delta":"an"}
+
+data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}]}}
+
+`,
+			wantOutput: "answer",
+		},
+		{
+			name: "final response contradicts deltas",
+			events: `data: {"type":"response.output_text.delta","delta":"partial"}
+
+data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}]}}
+
+`,
+			wantOutput: "partial",
+			wantErr:    "final response text does not match streamed text",
+		},
+		{
+			name: "refusal only in final response",
+			events: `data: {"type":"response.output_text.delta","delta":"partial"}
+
+data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"partial answer"},{"type":"refusal","refusal":"I cannot help."}]}]}}
+
+`,
+			wantOutput: "partial",
+			wantErr:    "model refused: I cannot help.",
+		},
+		{
 			name: "completed without output text",
 			events: `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning"}]}}
 
@@ -1075,8 +1120,11 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 			var output strings.Builder
 			result, err := ExecuteStream(context.Background(), ep, map[string]any{}, &output, true)
 			if tt.wantErr == "" {
-				if err != nil || result.Text != tt.wantOutput || result.Metrics.TTFTMilliseconds != nil {
+				if err != nil || result.Text != tt.wantOutput {
 					t.Fatalf("result = %+v, error = %v", result, err)
+				}
+				if (result.Metrics.TTFTMilliseconds != nil) != (tt.wantOutput != "") {
+					t.Errorf("TTFT presence does not match streamed text: %+v", result.Metrics)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)

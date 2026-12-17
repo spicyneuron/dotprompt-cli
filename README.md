@@ -282,6 +282,10 @@ If a turn fails, any records already emitted stay on stdout. The CLI does not
 emit a `completed` record for that turn, reports the error on stderr, and exits
 nonzero. `--dry-run` still prints the request preview instead of turn records.
 
+Responses streams use the final response output when supplied. A refusal or
+final text that contradicts already emitted text fails the turn. Otherwise,
+only text not already streamed is emitted at completion.
+
 Chat Completions uses choice index `0` for both buffered and streamed replies.
 If a Chat Completions stream ends without `[DONE]` or a finish reason for that
 choice, the turn fails and any deltas already emitted remain on stdout.

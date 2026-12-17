@@ -759,8 +759,8 @@ func enableStreaming(ep *Endpoint, body map[string]any, includeUsage bool) map[s
 	return streamBody
 }
 
-// ExecuteStream writes content deltas as they arrive and returns the complete
-// text plus metadata. TTFT is measured at the first non-empty content delta.
+// ExecuteStream writes text as it arrives and returns the complete text plus
+// metadata. TTFT is measured at the first non-empty text write.
 func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out io.Writer, includeUsage bool) (ExecutionResult, error) {
 	resp, started, err := postRequest(ctx, ep, enableStreaming(ep, body, includeUsage))
 	if err != nil {
@@ -877,17 +877,30 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 			if event.Response.Usage != nil {
 				usage = event.Response.Usage.apiUsage()
 			}
-			if event.Type == "response.completed" {
-				_, _, completedText, err := event.Response.messageOutput()
-				if err != nil {
-					return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
+			switch event.Type {
+			case "response.completed":
+				sent := text.String()
+				reply, rejected := sent, refusal.String()
+				if event.Response.Output != nil {
+					finalText, finalRefusal, finalHasText, err := event.Response.messageOutput()
+					if err != nil {
+						return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
+					}
+					reply, hasText = finalText, finalHasText
+					if finalRefusal != "" {
+						rejected = finalRefusal
+					}
 				}
-				hasText = hasText || completedText
+				if err := responsesOutcome(ep.Provider, rejected, hasText); err != nil {
+					return ExecutionResult{}, err
+				}
+				var ok bool
+				content, ok = strings.CutPrefix(reply, sent)
+				if !ok {
+					return ExecutionResult{}, fmt.Errorf("%s: final response text does not match streamed text", ep.Provider)
+				}
 				responseCompleted = true
 				responseOutput = event.Response.Output
-				break
-			}
-			switch event.Type {
 			case "response.failed":
 				return ExecutionResult{}, fmt.Errorf("%s: response failed", ep.Provider)
 			case "response.incomplete":
@@ -955,6 +968,9 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 		if outcome != nil {
 			return ExecutionResult{}, outcome
 		}
+		if api == apiResponses && responseCompleted {
+			break
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return ExecutionResult{}, fmt.Errorf("%s: %w", ep.Provider, err)
@@ -972,9 +988,6 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 	} else if api == apiResponses {
 		if !responseCompleted {
 			return ExecutionResult{}, fmt.Errorf("%s: stream ended before terminal response event", ep.Provider)
-		}
-		if err := responsesOutcome(ep.Provider, refusal.String(), hasText); err != nil {
-			return ExecutionResult{}, err
 		}
 		replay = newReplyReplay(ep, responseOutput...)
 	} else if !responseCompleted {
