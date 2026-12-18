@@ -221,7 +221,7 @@ echo '{"photo": "vacation.jpg"}' | dotprompt-cli describe.prompt
 
 Only the template helpers can switch roles or insert media. Marker-like text rendered from input stays text, even in an unescaped substitution.
 
-Local file paths (relative to the working directory, `~/` expands to your home directory) are embedded as base64 and shaped by MIME type. For the OpenAI-compatible APIs, the CLI sends image, audio, and file parts. For Messages, it sends JPEG, PNG, GIF, and WebP as image blocks and PDFs as document blocks. It rejects other MIME types and media in system messages. For all APIs the CLI passes `http(s)://` URLs as images for the server to fetch. Whether a given type works depends on the server and model. `--dry-run` truncates embedded base64 payloads for readability while preserving text and remote URLs.
+Local file paths (relative to the working directory, `~/` expands to your home directory) are embedded as base64 and shaped by MIME type. For the OpenAI-compatible APIs, the CLI sends image, audio, and file parts. Responses sends local WAV and MP3 audio as inline data URLs without a separate upload. For Messages, the CLI sends JPEG, PNG, GIF, and WebP as image blocks and PDFs as document blocks. It rejects other MIME types and media in system messages. For all APIs the CLI passes `http(s)://` URLs as images for the server to fetch. Whether a given type works depends on the server and model. `--dry-run` truncates embedded base64 payloads for readability while preserving text and remote URLs.
 
 ## Command line
 

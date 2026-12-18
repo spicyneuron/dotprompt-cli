@@ -583,24 +583,39 @@ func TestMessageContent(t *testing.T) {
 		}
 	})
 
-	t.Run("audio becomes an input_audio part", func(t *testing.T) {
-		mp3Path := filepath.Join(t.TempDir(), "clip.mp3")
-		if err := os.WriteFile(mp3Path, []byte("ID3fake"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		got, err := mediaPart(mp3Path, apiChatCompletions)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := map[string]any{
-			"type": "input_audio",
-			"input_audio": map[string]any{
-				"data":   base64.StdEncoding.EncodeToString([]byte("ID3fake")),
-				"format": "mp3",
-			},
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("part = %#v, want %#v", got, want)
+	t.Run("audio becomes an API-specific input_audio part", func(t *testing.T) {
+		for _, clip := range []struct{ ext, mime, data string }{
+			{"wav", "audio/wav", "RIFFfakeWAVE"},
+			{"mp3", "audio/mpeg", "ID3fake"},
+		} {
+			t.Run(clip.ext, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "clip."+clip.ext)
+				if err := os.WriteFile(path, []byte(clip.data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				data := base64.StdEncoding.EncodeToString([]byte(clip.data))
+				for _, tc := range []struct {
+					api  string
+					want map[string]any
+				}{
+					{apiChatCompletions, map[string]any{
+						"type":        "input_audio",
+						"input_audio": map[string]any{"data": data, "format": clip.ext},
+					}},
+					{apiResponses, map[string]any{
+						"type":      "input_audio",
+						"audio_url": "data:" + clip.mime + ";base64," + data,
+					}},
+				} {
+					got, err := mediaPart(path, tc.api)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !reflect.DeepEqual(got, tc.want) {
+						t.Errorf("%s part = %#v, want %#v", tc.api, got, tc.want)
+					}
+				}
+			})
 		}
 	})
 

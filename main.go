@@ -318,7 +318,7 @@ func runTurn(opts *options, cfg *Config, configPath string, index int, stdin io.
 					continue
 				}
 				encoded := key == "data" || key == "file_data"
-				dataURL := (key == "url" || key == "image_url") && strings.HasPrefix(value, "data:")
+				dataURL := (key == "url" || key == "image_url" || key == "audio_url") && strings.HasPrefix(value, "data:")
 				if encoded || dataURL {
 					payload[key] = fmt.Sprintf("%s... (%d bytes)", value[:80], len(value))
 				}

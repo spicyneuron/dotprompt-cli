@@ -245,6 +245,18 @@ func mediaPart(ref, api string) (map[string]any, error) {
 			"image_url": map[string]any{"url": "data:" + mimeType + ";base64," + encoded},
 		}, nil
 	case strings.HasPrefix(mimeType, "audio/"):
+		if api == apiResponses {
+			switch mimeType {
+			case "audio/wave", "audio/x-wav":
+				mimeType = "audio/wav"
+			case "audio/mp3":
+				mimeType = "audio/mpeg"
+			}
+			return map[string]any{
+				"type":      "input_audio",
+				"audio_url": "data:" + mimeType + ";base64," + encoded,
+			}, nil
+		}
 		format := strings.TrimPrefix(mimeType, "audio/")
 		switch format {
 		case "mpeg":

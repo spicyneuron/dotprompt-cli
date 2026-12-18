@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -612,4 +613,40 @@ func TestDryRunTruncatesOnlyEmbeddedMedia(t *testing.T) {
 	if gotRemote != remoteURL {
 		t.Errorf("remote URL = %q, want unmodified URL", gotRemote)
 	}
+
+	t.Run("Responses audio", func(t *testing.T) {
+		audioPath := filepath.Join(dir, "clip.wav")
+		audio := []byte("RIFFfakeWAVE" + strings.Repeat("audio", 50))
+		if err := os.WriteFile(audioPath, audio, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		audioPrompt := filepath.Join(dir, "audio.prompt")
+		if err := os.WriteFile(audioPrompt, []byte("---\nmodel: openai/test\ninput:\n  default:\n    clip: "+
+			strconv.Quote(audioPath)+"\n---\nTranscribe this. {{media url=clip}}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		opts := &options{promptPaths: []string{audioPrompt}, dryRun: true}
+		if err := runChat(opts, &Config{}, "", nil, &out); err != nil {
+			t.Fatal(err)
+		}
+		var preview struct {
+			Request struct {
+				Input []struct {
+					Content []map[string]any `json:"content"`
+				} `json:"input"`
+			} `json:"request"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &preview); err != nil {
+			t.Fatal(err)
+		}
+		if len(preview.Request.Input) != 1 || len(preview.Request.Input[0].Content) != 2 {
+			t.Fatalf("unexpected preview: %s", out.String())
+		}
+		url := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(audio)
+		want := url[:80] + "... (" + strconv.Itoa(len(url)) + " bytes)"
+		if got := preview.Request.Input[0].Content[1]["audio_url"]; got != want {
+			t.Errorf("audio_url = %#v, want %q", got, want)
+		}
+	})
 }
