@@ -325,6 +325,8 @@ func chatOutcome(provider, finishReason string, reply chatReply) error {
 		return fmt.Errorf("%s: response incomplete: %s", provider, finishReason)
 	case "content_filter":
 		return fmt.Errorf("%s: response blocked by content filter (%s)", provider, finishReason)
+	case "tool_calls", "function_call":
+		return fmt.Errorf("%s: tool calling is not supported", provider)
 	}
 	return nil
 }
@@ -945,11 +947,13 @@ func ExecuteStream(ctx context.Context, ep *Endpoint, body map[string]any, out i
 							return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
 						}
 					}
-					if err := chat.read(choice.Delta); err != nil {
-						return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
-					}
 					content = reply.Content
 					outcome = chatOutcome(ep.Provider, choice.FinishReason, reply)
+					if outcome == nil {
+						if err := chat.read(choice.Delta); err != nil {
+							return ExecutionResult{}, fmt.Errorf("%s: invalid stream event: %w", ep.Provider, err)
+						}
+					}
 					responseCompleted = responseCompleted || choice.FinishReason != ""
 					break
 				}
