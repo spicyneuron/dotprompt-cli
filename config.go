@@ -80,7 +80,7 @@ type Endpoint struct {
 
 // ResolveEndpoint splits a "provider/model" reference and resolves the
 // provider from user config, then built-ins.
-func (c *Config) ResolveEndpoint(modelRef string) (*Endpoint, error) {
+func (c *Config) ResolveEndpoint(modelRef, configPath string) (*Endpoint, error) {
 	provider, model, ok := strings.Cut(modelRef, "/")
 	if !ok || provider == "" || model == "" {
 		return nil, fmt.Errorf("model %q must have the form provider/model", modelRef)
@@ -92,7 +92,7 @@ func (c *Config) ResolveEndpoint(modelRef string) (*Endpoint, error) {
 		pc.API = builtinProviders[provider].API
 	}
 	if !found {
-		return nil, fmt.Errorf("unknown provider %q: define it under providers in %s", provider, DefaultConfigPath())
+		return nil, fmt.Errorf("unknown provider %q: define it under providers in %s", provider, configPath)
 	}
 	if pc.BaseURL == "" {
 		return nil, fmt.Errorf("provider %q has no base_url configured", provider)

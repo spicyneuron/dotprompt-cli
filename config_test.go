@@ -72,7 +72,7 @@ func TestResolveEndpoint(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ep, err := cfg.ResolveEndpoint(tt.modelRef)
+			ep, err := cfg.ResolveEndpoint(tt.modelRef, "config.yaml")
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("got err %v, want %q", err, tt.wantErr)
@@ -102,7 +102,7 @@ func TestResolveEndpoint(t *testing.T) {
 	}
 
 	for ref, want := range map[string]string{"openai/gpt-5": apiResponses, "anthropic/claude-sonnet": apiMessages} {
-		ep, err := (&Config{}).ResolveEndpoint(ref)
+		ep, err := (&Config{}).ResolveEndpoint(ref, "config.yaml")
 		if err != nil {
 			t.Fatal(err)
 		}
