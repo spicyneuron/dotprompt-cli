@@ -380,13 +380,17 @@ func runTurn(opts *options, cfg *Config, configPath string, index int, stdin io.
 	if err != nil {
 		return err
 	}
-	if outputSchema != nil {
+	if outputSchema != nil || prompt.Frontmatter.Output.Format == "json" {
 		parsed, err := jsonschema.UnmarshalJSON(strings.NewReader(result.Text))
 		if err != nil {
 			return fmt.Errorf("output is not valid JSON: %w", err)
 		}
-		if err := validateInstance(outputSchema, parsed, "output"); err != nil {
-			return err
+		if outputSchema != nil {
+			if err := validateInstance(outputSchema, parsed, "output"); err != nil {
+				return err
+			}
+		} else if _, ok := parsed.(map[string]any); !ok {
+			return fmt.Errorf("output must be a JSON object")
 		}
 	}
 	if !final {

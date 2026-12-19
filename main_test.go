@@ -366,6 +366,71 @@ func TestRunChatJSONFailedReplies(t *testing.T) {
 	}
 }
 
+func TestRunChatSchemaFreeJSON(t *testing.T) {
+	path := writePrompt(t, "---\noutput:\n  format: json\n---\nReply as JSON.")
+	for _, tc := range []struct {
+		name, reply, wantErr string
+	}{
+		{name: "object", reply: ` {"answer":42} `},
+		{name: "plain text", reply: "Here is the answer: 42", wantErr: "output is not valid JSON"},
+		{name: "trailing value", reply: `{"answer":42} {}`, wantErr: "output is not valid JSON"},
+		{name: "array", reply: "[42]", wantErr: "output must be a JSON object"},
+		{name: "null", reply: "null", wantErr: "output must be a JSON object"},
+	} {
+		for _, mode := range []string{"buffered", "streamed"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				stream := mode == "streamed"
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					field := "message"
+					if stream {
+						field = "delta"
+						w.Header().Set("Content-Type", "text/event-stream")
+						io.WriteString(w, "data: ")
+					}
+					json.NewEncoder(w).Encode(map[string]any{
+						"choices": []any{map[string]any{field: map[string]any{"content": tc.reply}}},
+					})
+					if stream {
+						io.WriteString(w, "\ndata: [DONE]\n\n")
+					}
+				}))
+				defer server.Close()
+				cfg := &Config{DefaultModel: "local/test", Providers: map[string]ProviderConfig{
+					"local": {BaseURL: server.URL},
+				}}
+				opts := &options{promptPaths: []string{path}, jsonOutput: true, stream: stream}
+				var out bytes.Buffer
+				err := runChat(opts, cfg, "", nil, &out)
+				var wantEvents []string
+				if stream {
+					wantEvents = append(wantEvents, "delta")
+				}
+				if tc.wantErr == "" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					wantEvents = append(wantEvents, "completed")
+				} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("error = %v, want it to contain %q", err, tc.wantErr)
+				}
+				decoder := json.NewDecoder(&out)
+				for _, kind := range wantEvents {
+					var event turnEvent
+					if err := decoder.Decode(&event); err != nil {
+						t.Fatalf("reading %s event: %v", kind, err)
+					}
+					if event.Type != kind || event.Text != tc.reply {
+						t.Errorf("event = %+v, want %s with text %q", event, kind, tc.reply)
+					}
+				}
+				if err := decoder.Decode(new(turnEvent)); err != io.EOF {
+					t.Errorf("after expected events, got %v, want EOF", err)
+				}
+			})
+		}
+	}
+}
+
 func TestRunChatRejectsInvalidOutputSchema(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("invalid output schema reached the provider")
