@@ -36,6 +36,8 @@ func TestParseArgs(t *testing.T) {
 		},
 		{name: "missing prompt file", args: []string{"--dry-run"}, wantErr: "missing prompt file"},
 		{name: "missing flag value", args: []string{"p.prompt", "--data"}, wantErr: "requires a value"},
+		{name: "missing frontmatter value", args: []string{"p.prompt", "--frontmatter"}, wantErr: "--frontmatter requires a value"},
+		{name: "repeated frontmatter", args: []string{"--frontmatter", "{}", "p.prompt", "--frontmatter", "{}"}, wantErr: "--frontmatter may only be specified once"},
 		{name: "removed metrics flag", args: []string{"p.prompt", "--metrics"}, wantErr: "unknown flag"},
 		{name: "chat order", args: []string{"a.prompt", "b.prompt"}, want: options{promptPaths: []string{"a.prompt", "b.prompt"}}},
 		{name: "dry run chat", args: []string{"a.prompt", "b.prompt", "--dry-run"}, wantErr: "requires a single prompt file"},
@@ -132,6 +134,108 @@ func TestRunChat(t *testing.T) {
 				t.Errorf("output = %q, want only final reply", out.String())
 			}
 		})
+	}
+}
+
+func TestFrontmatterOverlayChat(t *testing.T) {
+	var mu sync.Mutex
+	var requests []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requests = append(requests, body)
+		mu.Unlock()
+		io.WriteString(w, `{"choices":[{"message":{"content":"reply"}}]}`)
+	}))
+	defer server.Close()
+	first := writePrompt(t, `---
+model: local/first
+config:
+  temperature: 0.2
+  extra: {keep: first, change: original}
+  stop: [old, other]
+  nullable: old
+  first_only: true
+---
+First`)
+	second := writePrompt(t, `---
+model: local/second
+config:
+  extra: {keep: second}
+  nullable: {key: value}
+---
+{{history}}
+{{role "user"}}Second`)
+	opts, err := parseArgs([]string{"--frontmatter",
+		`{model: local/overlay, config: {temperature: 0.6, extra: {change: new}, stop: [new], nullable: null}}`, first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{DefaultModel: "local/default", Providers: map[string]ProviderConfig{
+		"local": {BaseURL: server.URL},
+	}}
+	if err := runChat(opts, cfg, "", nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 {
+		t.Fatalf("got %d requests, want 2", len(requests))
+	}
+	for i, keep := range []string{"first", "second"} {
+		req := requests[i]
+		if req["model"] != "overlay" || req["temperature"] != 0.6 ||
+			!reflect.DeepEqual(req["extra"], map[string]any{"keep": keep, "change": "new"}) ||
+			!reflect.DeepEqual(req["stop"], []any{"new"}) {
+			t.Errorf("turn %d: unexpected request %#v", i+1, req)
+		}
+		if value, ok := req["nullable"]; !ok || value != nil {
+			t.Errorf("turn %d: nullable = %#v, want explicit null", i+1, value)
+		}
+	}
+	if requests[0]["first_only"] != true || requests[1]["first_only"] != nil {
+		t.Errorf("first_only should not carry to the next turn: %#v", requests)
+	}
+}
+
+func TestFrontmatterOverlayDryRun(t *testing.T) {
+	overlay := filepath.Join(t.TempDir(), "overlay.yaml")
+	if err := os.WriteFile(overlay, []byte("model: local/overlay\ninput:\n  default:\n    name: Ada\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prompt := writePrompt(t, "Hello {{name}}")
+	opts, err := parseArgs([]string{"--dry-run", "--frontmatter", overlay, "--model", "local/override", prompt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{Providers: map[string]ProviderConfig{"local": {BaseURL: "http://localhost/v1"}}}
+	var out bytes.Buffer
+	if err := runChat(opts, cfg, "", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"model": "override"`) || !strings.Contains(out.String(), `"content": "Hello Ada"`) {
+		t.Errorf("unexpected preview: %s", &out)
+	}
+}
+
+func TestFrontmatterOverlayRejectsInvalidSources(t *testing.T) {
+	notMap := filepath.Join(t.TempDir(), "list.yaml")
+	if err := os.WriteFile(notMap, []byte("- not a mapping\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"{model:", "{}\n---\n{}", notMap, filepath.Join(t.TempDir(), "missing.yaml")} {
+		opts, err := parseArgs([]string{"--dry-run", "--frontmatter", value, "unused.prompt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runChat(opts, &Config{}, "", nil, io.Discard); err == nil || !strings.Contains(err.Error(), "--frontmatter") {
+			t.Errorf("value %q: expected --frontmatter error, got %v", value, err)
+		}
 	}
 }
 

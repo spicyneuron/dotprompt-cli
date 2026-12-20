@@ -25,6 +25,7 @@ Flags:
   --json           Emit JSONL results with metrics, and deltas with --stream
   --data <file>    JSON file with template input variables
   --model <ref>    Override the model, as provider/model
+  --frontmatter <value>  Merge inline YAML or a YAML file over every prompt
   --config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
   --version        Print version
   -h, --help       Show this help
@@ -76,6 +77,7 @@ type options struct {
 	promptPaths []string
 	dataPath    string
 	configPath  string
+	frontmatter string
 	model       string
 	dryRun      bool
 	stream      bool
@@ -105,6 +107,15 @@ func parseArgs(args []string) (*options, error) {
 			i++
 		case "--model":
 			opts.model, err = needValue(i, arg)
+			i++
+		case "--frontmatter":
+			if opts.frontmatter != "" {
+				return nil, fmt.Errorf("--frontmatter may only be specified once")
+			}
+			opts.frontmatter, err = needValue(i, arg)
+			if err == nil && opts.frontmatter == "" {
+				err = fmt.Errorf("--frontmatter requires a value")
+			}
 			i++
 		case "--config":
 			opts.configPath, err = needValue(i, arg)
@@ -250,9 +261,13 @@ func (w deltaWriter) Write(p []byte) (int, error) {
 }
 
 func runChat(opts *options, cfg *Config, configPath string, stdin io.Reader, out io.Writer) error {
+	overlay, err := loadFrontmatterOverlay(opts.frontmatter)
+	if err != nil {
+		return fmt.Errorf("--frontmatter: %w", err)
+	}
 	var history []Message
 	for i, path := range opts.promptPaths {
-		if err := runTurn(opts, cfg, configPath, i, stdin, &history, out); err != nil {
+		if err := runTurn(opts, cfg, configPath, i, overlay, stdin, &history, out); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		stdin = nil
@@ -260,10 +275,10 @@ func runChat(opts *options, cfg *Config, configPath string, stdin io.Reader, out
 	return nil
 }
 
-func runTurn(opts *options, cfg *Config, configPath string, index int, stdin io.Reader, history *[]Message, out io.Writer) error {
+func runTurn(opts *options, cfg *Config, configPath string, index int, overlay map[any]any, stdin io.Reader, history *[]Message, out io.Writer) error {
 	path := opts.promptPaths[index]
 	final := index == len(opts.promptPaths)-1
-	prompt, err := ParsePromptFile(path)
+	prompt, err := parsePromptFile(path, overlay)
 	if err != nil {
 		return err
 	}

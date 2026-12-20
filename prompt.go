@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strconv"
@@ -71,34 +72,104 @@ func init() {
 
 // ParsePromptFile reads path and splits YAML frontmatter from the template body.
 func ParsePromptFile(path string) (*Prompt, error) {
+	return parsePromptFile(path, nil)
+}
+
+func parsePromptFile(path string, overlay map[any]any) (*Prompt, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	p := &Prompt{Template: text}
+	var frontmatter []byte
 	if strings.HasPrefix(text, "---\n") {
 		rest := text[len("---\n"):]
 		loc := frontmatterEnd.FindStringIndex(rest)
 		if loc == nil {
 			return nil, fmt.Errorf("%s: unterminated frontmatter (missing closing ---)", path)
 		}
-		if err := yaml.Unmarshal([]byte(rest[:loc[0]]), &p.Frontmatter); err != nil {
-			return nil, fmt.Errorf("%s: invalid frontmatter: %w", path, err)
-		}
-		if s := p.Frontmatter.Input.Schema; s != nil {
-			if p.Frontmatter.Input.Schema, err = normalizeSchema(s); err != nil {
-				return nil, fmt.Errorf("%s: input schema: %w", path, err)
-			}
-		}
-		if s := p.Frontmatter.Output.Schema; s != nil {
-			if p.Frontmatter.Output.Schema, err = normalizeSchema(s); err != nil {
-				return nil, fmt.Errorf("%s: output schema: %w", path, err)
-			}
-		}
+		frontmatter = []byte(rest[:loc[0]])
 		p.Template = strings.TrimPrefix(rest[loc[1]:], "\n")
 	}
+	if len(overlay) > 0 {
+		base := map[any]any{}
+		if err := yaml.Unmarshal(frontmatter, &base); err != nil {
+			return nil, fmt.Errorf("%s: invalid frontmatter: %w", path, err)
+		}
+		frontmatter, err = yaml.Marshal(mergeYAML(base, overlay))
+		if err != nil {
+			return nil, fmt.Errorf("%s: merging --frontmatter: %w", path, err)
+		}
+	}
+	if err := yaml.Unmarshal(frontmatter, &p.Frontmatter); err != nil {
+		return nil, fmt.Errorf("%s: invalid frontmatter: %w", path, err)
+	}
+	if s := p.Frontmatter.Input.Schema; s != nil {
+		if p.Frontmatter.Input.Schema, err = normalizeSchema(s); err != nil {
+			return nil, fmt.Errorf("%s: input schema: %w", path, err)
+		}
+	}
+	if s := p.Frontmatter.Output.Schema; s != nil {
+		if p.Frontmatter.Output.Schema, err = normalizeSchema(s); err != nil {
+			return nil, fmt.Errorf("%s: output schema: %w", path, err)
+		}
+	}
 	return p, nil
+}
+
+func loadFrontmatterOverlay(value string) (map[any]any, error) {
+	if value == "" {
+		return nil, nil
+	}
+	var source io.Reader = strings.NewReader(value)
+	if !strings.HasPrefix(value, "{") {
+		file, err := os.Open(value)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		source = file
+	}
+	decoder := yaml.NewDecoder(source)
+	var overlay map[any]any
+	if err := decoder.Decode(&overlay); err != nil && err != io.EOF {
+		return nil, err
+	}
+	if overlay == nil {
+		return nil, fmt.Errorf("expected a YAML mapping")
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return nil, fmt.Errorf("expected a single YAML document")
+	}
+	return overlay, nil
+}
+
+// YAML decodes nested mappings to different Go map types depending on their keys.
+func yamlMap(value any) map[any]any {
+	switch value := value.(type) {
+	case map[string]any:
+		result := make(map[any]any, len(value))
+		for key, item := range value {
+			result[key] = item
+		}
+		return result
+	case map[any]any:
+		return value
+	default:
+		return nil
+	}
+}
+
+func mergeYAML(base, overlay any) any {
+	left, right := yamlMap(base), yamlMap(overlay)
+	if left == nil || right == nil {
+		return overlay
+	}
+	for key, value := range right {
+		left[key] = mergeYAML(left[key], value)
+	}
+	return left
 }
 
 // Render evaluates the Handlebars template with data and splits the result

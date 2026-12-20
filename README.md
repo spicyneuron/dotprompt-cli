@@ -20,6 +20,7 @@ Deviations from the spec:
 - Not supported: tool calling, prompt variants, partials, named schema references, and prompt registries.
 - `model` must be `provider/model` and routes via the config file rather than a Genkit plugin registry.
 - Raw (non-JSON) stdin is exposed as `{{stdin}}` — a CLI convenience, not part of Dotprompt.
+- `--frontmatter` is a CLI option that overlays frontmatter without editing prompt files.
 - The CLI requires an explicit `{{history}}` in each follow-up prompt instead of automatically placing history.
 - The Anthropic Messages API requires `config.max_tokens` and does not support schema-free JSON output.
 
@@ -92,7 +93,7 @@ output items, including any reasoning, to the same provider, API, base URL, and
 model. If any of those differ or reusable output is unavailable, it sends only
 the visible text. Replay needs no setting and does not add reasoning to CLI
 output. The CLI still shows backend error details. Responses options such as
-`store`, `include`, and `reasoning.context` come only from the prompt's config.
+`store`, `include`, and `reasoning.context` come from each prompt's effective `config` block, after any `--frontmatter` overlay.
 
 For [stateless OpenAI Responses replay](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses)
 with `store: false`, the backend must return `encrypted_content` on reasoning
@@ -114,11 +115,17 @@ Settings come from three places:
 | --- | --- | --- |
 | `config.yaml` and environment | User or machine | Provider connections, credentials, and the default model |
 | `.prompt` file | Reusable prompt | Model, provider request settings, input defaults and schemas, and the rendered messages |
-| Command line | One run | Model override, template input, response output, streaming, and the dry-run preview |
+| Command line | One run | Frontmatter overlay, model override, template input, response output, streaming, and the dry-run preview |
 
-`config.yaml` and the `config:` block inside a prompt are separate: the file configures how the CLI reaches providers, while the prompt block is copied into the provider request.
+`--config` selects `config.yaml`, which configures how the CLI reaches providers. The `config:` block in a prompt sets options for the provider request instead.
 
-Model selection uses `--model`, then the prompt's `model`, then `default_model` from `config.yaml`. Template input uses stdin, then `--data`, then the prompt's `input.default`, from highest to lowest precedence.
+Use `--frontmatter` once to merge a YAML mapping over every prompt's frontmatter, including follow-ups. A value starting with `{` is inline YAML. Any other value is a path to a YAML file. Mappings merge recursively by key. Other values, including lists and `null`, replace the prompt value.
+
+```sh
+dotprompt-cli --frontmatter '{model: local/qwen3, config: {temperature: 0.6}}' 01.prompt 02.prompt
+```
+
+Model selection uses `--model`, then `model` from the merged frontmatter, then `default_model` from `config.yaml`. Template input uses stdin, then `--data`, then `input.default` from the merged frontmatter, from highest to lowest precedence.
 
 ## Global config
 
@@ -237,6 +244,7 @@ Local file paths (relative to the working directory, `~/` expands to your home d
 --json           Emit JSONL results with metrics, and deltas with --stream
 --data <file>    JSON file with template input variables
 --model <ref>    Override the model, as provider/model
+--frontmatter <value>  Merge inline YAML or a YAML file over every prompt
 --config <file>  Config file (default ~/.config/dotprompt-cli/config.yaml)
 --version        Print version
 ```
@@ -245,7 +253,7 @@ Local file paths (relative to the working directory, `~/` expands to your home d
 
 Template variables are merged in precedence order (lowest to highest):
 
-1. `input.default` in the prompt frontmatter
+1. `input.default` in the merged frontmatter
 2. `--data file.json`
 3. stdin
 
