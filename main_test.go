@@ -590,6 +590,28 @@ func TestCollectInput(t *testing.T) {
 	}
 }
 
+func TestUnknownProviderNamesSelectedConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "default-config"))
+	configPath := filepath.Join(dir, "project-config.yaml")
+	if err := os.WriteFile(configPath, []byte("providers: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	promptPath := filepath.Join(dir, "test.prompt")
+	if err := os.WriteFile(promptPath, []byte("---\nmodel: local/test\n---\nHello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	oldArgs := os.Args
+	t.Cleanup(func() { os.Args = oldArgs })
+	os.Args = []string{"dotprompt-cli", "--dry-run", "--config", configPath, promptPath}
+
+	want := promptPath + ": unknown provider \"local\": define it under providers in " + configPath
+	if err := run(); err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
 func TestDryRunTruncatesOnlyEmbeddedMedia(t *testing.T) {
 	dir := t.TempDir()
 	imagePath := filepath.Join(dir, "image.png")

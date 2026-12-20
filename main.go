@@ -284,7 +284,7 @@ func runTurn(opts *options, cfg *Config, configPath string, index int, stdin io.
 	if modelRef == "" {
 		return fmt.Errorf("no model specified: set model in frontmatter, pass --model, or set default_model in %s", configPath)
 	}
-	endpoint, err := cfg.ResolveEndpoint(modelRef)
+	endpoint, err := cfg.ResolveEndpoint(modelRef, configPath)
 	if err != nil {
 		return err
 	}
