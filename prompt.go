@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mailgun/raymond/v2"
+	"github.com/mbleigh/raymond"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
 )
@@ -195,7 +195,7 @@ func (p *Prompt) render(data map[string]any, history []Message) ([]Message, erro
 	}
 	tpl.RegisterHelper("role", func(name string) raymond.SafeString {
 		if name == "" {
-			panic(errors.New("{{role}} requires a name")) // raymond returns it from Exec
+			panic(errors.New("{{role}} requires a name")) // raymond returns it from ExecWith
 		}
 		return emit(renderControl{role: name})
 	})
@@ -210,7 +210,7 @@ func (p *Prompt) render(data map[string]any, history []Message) ([]Message, erro
 	tpl.RegisterHelper("history", func() raymond.SafeString {
 		return raymond.SafeString(marker)
 	})
-	rendered, err := tpl.Exec(data)
+	rendered, err := tpl.ExecWith(data, nil, &raymond.ExecOptions{NoEscape: true})
 	if err != nil {
 		return nil, fmt.Errorf("template error: %w", err)
 	}

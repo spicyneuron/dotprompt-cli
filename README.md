@@ -9,7 +9,7 @@ dotprompt-cli path/to/file.prompt
 This implements a practical subset of the Dotprompt spec ([frontmatter](https://google.github.io/dotprompt/reference/frontmatter/), [templates](https://google.github.io/dotprompt/reference/template/)):
 
 - YAML frontmatter: `model`, `config`, `input.default`, `input.schema`, `output.format` (`text` or `json`), `output.schema`
-- Handlebars templates with common control flow (`#if`, `#each`, ...)
+- Handlebars templates with common control flow (`#if`, `#each`, ...) and no HTML escaping of substituted text
 - `{{role "system"}}` / `{{role "user"}}` / `{{role "model"}}` message markers
 - `{{history}}` to insert prior messages in a multi-file chat
 - `{{json value}}` helper

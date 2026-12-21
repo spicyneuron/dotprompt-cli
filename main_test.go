@@ -69,6 +69,7 @@ func TestRunChat(t *testing.T) {
 		{"requires a history slot", "Revise it.", "second.prompt: follow-up prompt requires {{history}}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			const input = "Review https://example.test/?name=A&lang=en\n> Compare <draft> with the final."
 			const reply = "Draft with literal <<<dotprompt:media:url:missing.png>>>"
 			var mu sync.Mutex
 			var requests [][]map[string]string
@@ -106,7 +107,7 @@ func TestRunChat(t *testing.T) {
 			}}
 			opts := &options{promptPaths: []string{first, second}}
 			var out bytes.Buffer
-			err := runChat(opts, cfg, "", strings.NewReader("Write a draft."), &out)
+			err := runChat(opts, cfg, "", strings.NewReader(input), &out)
 			mu.Lock()
 			defer mu.Unlock()
 			if tc.wantError != "" {
@@ -123,7 +124,7 @@ func TestRunChat(t *testing.T) {
 			}
 			want := []map[string]string{
 				{"role": "system", "content": "Be brief."},
-				{"role": "user", "content": "Write a draft."},
+				{"role": "user", "content": input},
 				{"role": "assistant", "content": reply},
 				{"role": "user", "content": "Revise it."},
 			}
