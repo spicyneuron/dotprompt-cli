@@ -241,7 +241,7 @@ Local file paths (relative to the working directory, `~/` expands to your home d
 ```txt
 --dry-run        Print the resolved model request without calling a model
 --stream         Stream response text as it is generated
---json           Emit JSONL results with metrics, and deltas with --stream
+--json           Emit JSONL conversations with metrics, and deltas with --stream
 --data <file>    JSON file with template input variables
 --model <ref>    Override the model, as provider/model
 --frontmatter <value>  Merge inline YAML or a YAML file over every prompt
@@ -267,8 +267,24 @@ cat notes.txt | dotprompt-cli summarize.prompt
 
 Use `--json` to write one `completed` JSON object per successful turn to stdout,
 in order, one object per line. Each object includes the 1-based turn number,
-the prompt path as supplied, the full reply as a string, and normalized
+the prompt path as supplied, the full reply as a string in `text`, and normalized
 request metrics. This is independent of the model's `output.format`.
+
+`messages` contains the conversation actually sent for that turn, including
+replayed history, followed by the provider's reply in its native format:
+
+- Chat Completions: request `messages` followed by the choice `0` reply message.
+- Anthropic Messages: request `messages` followed by the assistant message with
+  its reply content blocks. The request's top-level `system` is copied separately
+  when present.
+- Responses: request `input` items followed by the reply's `output` items.
+
+Streamed replies are assembled into the same provider-native format. If the
+provider returns no native reply, such as a Responses stream without final
+output, `messages` holds only what was sent and `text` still has the reply. Returned
+reasoning is included as-is, including encrypted or redacted content. JSONL can
+also contain private prompt text and embedded media, so treat it like the full
+conversation rather than just the visible reply.
 
 ```sh
 dotprompt-cli --json --stream first.prompt follow-up.prompt >turns.jsonl
@@ -279,10 +295,10 @@ Read only `completed` records if you don't need live text. Example record
 sequence (metrics abbreviated):
 
 ```jsonl
-{"type":"completed","turn":1,"prompt":"first.prompt","text":"Try the train.","metrics":{"total_tokens":82}}
+{"type":"completed","turn":1,"prompt":"first.prompt","text":"Try the train.","metrics":{"total_tokens":82},"messages":[{"role":"user","content":"How should I get there?"},{"role":"assistant","content":"Try the train."}]}
 {"type":"delta","turn":2,"text":"The off-peak "}
 {"type":"delta","turn":2,"text":"fare is cheaper."}
-{"type":"completed","turn":2,"prompt":"follow-up.prompt","text":"The off-peak fare is cheaper.","metrics":{"total_tokens":96}}
+{"type":"completed","turn":2,"prompt":"follow-up.prompt","text":"The off-peak fare is cheaper.","metrics":{"total_tokens":96},"messages":[{"role":"user","content":"How should I get there?"},{"role":"assistant","content":"Try the train."},{"role":"user","content":"How can I save money?"},{"role":"assistant","content":"The off-peak fare is cheaper."}]}
 ```
 
 `--json` replaces `--metrics`. The `metrics` object contains timing, token usage,
