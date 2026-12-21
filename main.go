@@ -22,7 +22,7 @@ Each follow-up must place prior messages with {{history}}.
 Flags:
   --dry-run        Print the resolved model request without calling a model
   --stream         Stream response text as it is generated
-  --json           Emit JSONL results with metrics, and deltas with --stream
+  --json           Emit JSONL conversations with metrics, and deltas with --stream
   --data <file>    JSON file with template input variables
   --model <ref>    Override the model, as provider/model
   --frontmatter <value>  Merge inline YAML or a YAML file over every prompt
@@ -241,11 +241,17 @@ func run() error {
 }
 
 type turnEvent struct {
-	Type    string   `json:"type"`
-	Turn    int      `json:"turn"`
-	Prompt  string   `json:"prompt,omitempty"`
-	Text    string   `json:"text"`
-	Metrics *Metrics `json:"metrics,omitempty"`
+	Type string `json:"type"`
+	Turn int    `json:"turn"`
+	Text string `json:"text"`
+}
+
+type completedTurn struct {
+	turnEvent
+	Prompt   string  `json:"prompt"`
+	Metrics  Metrics `json:"metrics"`
+	Messages []any   `json:"messages"`
+	System   any     `json:"system,omitempty"`
 }
 
 type deltaWriter struct {
@@ -412,9 +418,26 @@ func runTurn(opts *options, cfg *Config, configPath string, index int, overlay m
 		*history = append(messages, result.historyMessage())
 	}
 	if encoder != nil {
-		return encoder.Encode(turnEvent{
-			Type: "completed", Turn: index + 1, Prompt: path, Text: result.Text, Metrics: &result.Metrics,
-		})
+		reply := result.replyItems()
+		if len(reply) == 0 {
+			return fmt.Errorf("%s: response did not provide a complete provider-native reply for --json", endpoint.Provider)
+		}
+		api := endpoint.api()
+		sent := req[requestMessagesField(api)].([]any)
+		event := completedTurn{
+			turnEvent: turnEvent{Type: "completed", Turn: index + 1, Text: result.Text},
+			Prompt:    path,
+			Metrics:   result.Metrics,
+			Messages:  make([]any, 0, len(sent)+len(reply)),
+		}
+		event.Messages = append(event.Messages, sent...)
+		for _, item := range reply {
+			event.Messages = append(event.Messages, item)
+		}
+		if api == apiMessages {
+			event.System = req["system"]
+		}
+		return encoder.Encode(event)
 	}
 	if final && !opts.stream {
 		_, err = fmt.Fprintln(out, result.Text)

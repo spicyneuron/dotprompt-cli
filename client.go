@@ -24,6 +24,13 @@ func (ep *Endpoint) api() string {
 	return apiChatCompletions
 }
 
+func requestMessagesField(api string) string {
+	if api == apiResponses {
+		return "input"
+	}
+	return "messages"
+}
+
 // BuildRequest assembles a request for the endpoint's configured API.
 func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, error) {
 	format := p.Frontmatter.Output.Format
@@ -66,12 +73,8 @@ func BuildRequest(p *Prompt, ep *Endpoint, messages []Message) (map[string]any, 
 		wireMessages = append(wireMessages, map[string]any{"role": m.Role, "content": content})
 	}
 	body := map[string]any{
-		"model": ep.Model,
-	}
-	if api == apiResponses {
-		body["input"] = wireMessages
-	} else {
-		body["messages"] = wireMessages
+		"model":                   ep.Model,
+		requestMessagesField(api): wireMessages,
 	}
 	if len(system) > 0 {
 		body["system"] = system
@@ -311,13 +314,24 @@ type Metrics struct {
 }
 
 type ExecutionResult struct {
-	Text    string
-	Metrics Metrics
-	replay  *replyReplay
+	Text              string
+	Metrics           Metrics
+	replay            *replyReplay
+	originalChatReply json.RawMessage
 }
 
 func (r ExecutionResult) historyMessage() Message {
 	return Message{Role: "assistant", Content: r.Text, replay: r.replay}
+}
+
+func (r ExecutionResult) replyItems() []json.RawMessage {
+	if r.originalChatReply != nil {
+		return []json.RawMessage{r.originalChatReply}
+	}
+	if r.replay != nil {
+		return r.replay.items
+	}
+	return nil
 }
 
 type chatReply struct {
@@ -733,20 +747,21 @@ func Execute(ctx context.Context, ep *Endpoint, body map[string]any) (ExecutionR
 			if err := chatOutcome(ep.Provider, choice.FinishReason, reply); err != nil {
 				return ExecutionResult{}, err
 			}
-			var replay *replyReplay
+			result := ExecutionResult{
+				Text:    reply.Content,
+				Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage, elapsed, nil),
+			}
 			var fields map[string]json.RawMessage
 			if len(choice.Message) != 0 && json.Unmarshal(choice.Message, &fields) == nil && fields != nil {
 				message := choice.Message
 				if _, ok := fields["role"]; !ok {
+					// History needs a role even when a compatible endpoint omits it.
+					result.originalChatReply = message
 					message = chatMessage(fields)
 				}
-				replay = newReplyReplay(ep, message)
+				result.replay = newReplyReplay(ep, message)
 			}
-			return ExecutionResult{
-				Text:    reply.Content,
-				Metrics: executionMetrics(parsed.ID, parsed.Model, parsed.Usage, elapsed, nil),
-				replay:  replay,
-			}, nil
+			return result, nil
 		}
 	}
 	return ExecutionResult{}, fmt.Errorf("%s: response contained no choices at index 0", ep.Provider)
