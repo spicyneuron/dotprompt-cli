@@ -279,7 +279,9 @@ replayed history, followed by the provider's reply in its native format:
   when present.
 - Responses: request `input` items followed by the reply's `output` items.
 
-Streamed replies are assembled into the same provider-native format. Returned
+Streamed replies are assembled into the same provider-native format. If the
+provider returns no native reply, such as a Responses stream without final
+output, `messages` holds only what was sent and `text` still has the reply. Returned
 reasoning is included as-is, including encrypted or redacted content. JSONL can
 also contain private prompt text and embedded media, so treat it like the full
 conversation rather than just the visible reply.
@@ -306,9 +308,7 @@ measured when streaming.
 
 If a turn fails, any records already emitted stay on stdout. The CLI does not
 emit a `completed` record for that turn, reports the error on stderr, and exits
-nonzero. This also applies if the provider does not supply enough data to include
-a complete native reply. `--dry-run` still prints the request preview instead of
-turn records.
+nonzero. `--dry-run` still prints the request preview instead of turn records.
 
 Responses streams use the final response output when supplied. A refusal or
 final text that contradicts already emitted text fails the turn. Otherwise,

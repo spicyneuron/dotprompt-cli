@@ -148,7 +148,7 @@ func TestRunChatJSONConversation(t *testing.T) {
 	}
 }
 
-func TestRunChatJSONRequiresNativeReply(t *testing.T) {
+func TestRunChatJSONWithoutNativeReply(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"Draft"}
@@ -168,12 +168,21 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 	}
 	opts.jsonOutput = true
 	out.Reset()
-	if err := runChat(opts, cfg, "", nil, &out); err == nil || !strings.Contains(err.Error(), "did not provide a complete provider-native reply") {
-		t.Fatalf("error = %v, want missing native reply error", err)
+	if err := runChat(opts, cfg, "", nil, &out); err != nil {
+		t.Fatal(err)
 	}
-	if out.String() != `{"type":"delta","turn":1,"text":"Draft"}`+"\n" {
-		t.Errorf("JSON output = %q, want only the delta", out.String())
+	decoder := json.NewDecoder(&out)
+	var delta, completed struct {
+		Type, Text string
+		Messages   json.RawMessage
 	}
+	if err := decoder.Decode(&delta); err != nil || delta.Type != "delta" {
+		t.Fatalf("first record = %+v, error = %v, want delta", delta, err)
+	}
+	if err := decoder.Decode(&completed); err != nil || completed.Type != "completed" || completed.Text != "Draft" {
+		t.Fatalf("second record = %+v, error = %v, want completed Draft", completed, err)
+	}
+	checkReplayJSON(t, completed.Messages, `[{"role":"user","content":"Write a draft."}]`)
 }
 
 func TestStreamReplay(t *testing.T) {

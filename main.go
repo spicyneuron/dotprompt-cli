@@ -419,9 +419,6 @@ func runTurn(opts *options, cfg *Config, configPath string, index int, overlay m
 	}
 	if encoder != nil {
 		reply := result.replyItems()
-		if len(reply) == 0 {
-			return fmt.Errorf("%s: response did not provide a complete provider-native reply for --json", endpoint.Provider)
-		}
 		api := endpoint.api()
 		sent := req[requestMessagesField(api)].([]any)
 		event := completedTurn{
